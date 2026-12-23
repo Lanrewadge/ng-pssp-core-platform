@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documented credentials of the local Docker Compose stack only"
+regexes = ['''[a-z0-9-]+-local-only''']
