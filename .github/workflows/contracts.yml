@@ -1,0 +1,52 @@
+name: contracts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: contracts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  openapi-asyncapi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: stoplightio/spectral-action@6416fd018ae38e60136775066eb3e98172143141 # v0.8.13
+        with:
+          file_glob: "contracts/{openapi,asyncapi}/*.yaml"
+          spectral_ruleset: .spectral.yaml
+
+  protobuf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
+        with:
+          version: 1.76.0
+          input: contracts/protobuf
+          lint: true
+          format: true
+          breaking: false
+          push: false
+          archive: false
+          pr_comment: false
+
+  json-schemas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Event schemas and registries parse
+        run: |
+          for f in contracts/event-schemas/*.json; do python3 -m json.tool "$f" >/dev/null && echo "ok $f"; done
+          for f in contracts/registry/*.yaml contracts/error-codes/*.yaml; do
+            python3 -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1]))' "$f" && echo "ok $f"
+          done

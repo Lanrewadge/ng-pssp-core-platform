@@ -1,0 +1,66 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: smoke-postgres
+  namespace: pssp
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: check
+          image: postgres:19-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              s=/mnt/secrets; fail=0
+              ok() { echo "PASS $1"; }
+              bad() { echo "FAIL $1"; fail=1; }
+              for pair in merchant_svc:merchant_db payment_svc:payment_db orchestration_svc:orchestration_db mockbank_svc:mockbank_db; do
+                role=${pair%%:*}; db=${pair##*:}
+                pw="$(cat $s/pg-$(echo $role | tr _ -)-password)"
+                r=$(PGPASSWORD="$pw" psql "host=$PGHOST user=$role dbname=$db sslmode=require connect_timeout=10" -tAc \
+                  "SELECT current_user || '|' || (current_setting('server_version_num')::int / 10000) || '|' || (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid())" 2>&1)
+                case "$r" in
+                  "$role|18|true") ok "$role reaches $db over TLS on Postgres 18" ;;
+                  *) bad "$role on $db returned: $r" ;;
+                esac
+              done
+              pw="$(cat $s/pg-merchant-svc-password)"
+              if PGPASSWORD="$pw" psql "host=$PGHOST user=merchant_svc dbname=payment_db sslmode=require connect_timeout=10" -tAc "SELECT 1" >/dev/null 2>&1; then
+                bad "merchant_svc could connect to payment_db"
+              else
+                ok "merchant_svc is refused by payment_db"
+              fi
+              if PGPASSWORD="$pw" psql "host=$PGHOST user=merchant_svc dbname=merchant_db sslmode=disable connect_timeout=10" -tAc "SELECT 1" >/dev/null 2>&1; then
+                bad "plaintext connection accepted"
+              else
+                ok "plaintext connections are refused"
+              fi
+              exit $fail
+          envFrom:
+            - configMapRef:
+                name: pssp-infra
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: pssp-keyvault

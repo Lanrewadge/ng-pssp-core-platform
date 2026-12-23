@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package pssp.routing.v1;
+
+option go_package = "github.com/Lanrewadge/ng-pssp-core-platform/gen/go/pssp/routing/v1;routingv1";
+option java_multiple_files = true;
+option java_package = "ng.pssp.routing.v1";
+
+// Chooses a provider for a payment attempt; it never moves money itself.
+service RoutingService {
+  rpc SelectRoute(SelectRouteRequest) returns (SelectRouteResponse);
+  rpc ReportOutcome(ReportOutcomeRequest) returns (ReportOutcomeResponse);
+}
+
+message SelectRouteRequest {
+  string payment_id = 1;
+  int32 attempt_number = 2;
+  string merchant_id = 3;
+  int64 amount_minor = 4;
+  string currency = 5;
+  string payment_method = 6;
+  // Providers that definitively did not process this payment and must not be chosen again.
+  repeated string excluded_providers = 7;
+}
+
+message SelectRouteResponse {
+  bool routed = 1;
+  string provider_id = 2;
+  string decision_id = 3;
+  string policy_version = 4;
+  // Machine-readable reason, e.g. "lowest_latency", "only_available", "no_eligible_provider".
+  string reason = 5;
+  repeated string candidates = 6;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_SUCCEEDED = 1;
+  OUTCOME_DECLINED = 2;
+  OUTCOME_NOT_PROCESSED = 3;
+  OUTCOME_TIMEOUT = 4;
+  OUTCOME_ERROR = 5;
+}
+
+message ReportOutcomeRequest {
+  string decision_id = 1;
+  string provider_id = 2;
+  Outcome outcome = 3;
+  int64 latency_ms = 4;
+}
+
+message ReportOutcomeResponse {}

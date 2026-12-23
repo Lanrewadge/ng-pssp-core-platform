@@ -1,0 +1,469 @@
+openapi: 3.1.0
+info:
+  title: NG PSSP Payments API
+  version: 1.0.0
+  summary: Public merchant API of the payment gateway
+  description: |
+    Amounts are integer minor units of the currency (kobo for NGN). A `202` means the gateway accepted the
+    instruction, not that money moved: follow the payment until it reaches a final status.
+  contact:
+    name: NG PSSP maintainers
+    url: https://github.com/Lanrewadge/ng-pssp-core-platform
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://localhost:8080/v1
+    description: Local Docker Compose stack
+security:
+  - merchantToken: []
+tags:
+  - name: Payments
+  - name: Reference data
+  - name: Merchant
+
+paths:
+  /payments:
+    post:
+      tags: [Payments]
+      operationId: createPayment
+      summary: Initiate a payment
+      description: |
+        Retrying with the same `Idempotency-Key` and the same body returns the original response with `200`.
+        Reusing a key with a different body returns `409 IDEMPOTENCY_CONFLICT`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CorrelationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentRequest"
+      responses:
+        "202":
+          description: Accepted for processing
+          headers:
+            Location:
+              schema:
+                type: string
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "200":
+          description: Replay of an earlier request with the same key
+          headers:
+            Idempotent-Replayed:
+              schema:
+                type: string
+                const: "true"
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+
+  /payments/{paymentId}:
+    get:
+      tags: [Payments]
+      operationId: getPayment
+      summary: Get a payment
+      parameters:
+        - $ref: "#/components/parameters/PaymentId"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The payment
+          headers:
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /payments/{paymentId}/events:
+    get:
+      tags: [Payments]
+      operationId: listPaymentEvents
+      summary: Get the append-only history of a payment
+      parameters:
+        - $ref: "#/components/parameters/PaymentId"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: Events, oldest first
+          headers:
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PaymentEvent"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /payments/{paymentId}/cancel:
+    post:
+      tags: [Payments]
+      operationId: cancelPayment
+      summary: Cancel a payment that has not been sent to a provider
+      parameters:
+        - $ref: "#/components/parameters/PaymentId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The cancelled payment
+          headers:
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+
+  /currencies:
+    get:
+      tags: [Reference data]
+      operationId: listCurrencies
+      summary: Supported currencies and their minor-unit exponents
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The currency registry
+          headers:
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Currency"
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /providers:
+    get:
+      tags: [Reference data]
+      operationId: listProviders
+      summary: Provider capabilities and current availability
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: Providers this merchant may be routed to
+          headers:
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Provider"
+        "401":
+          $ref: "#/components/responses/Error"
+
+  /merchants/me:
+    get:
+      tags: [Merchant]
+      operationId: getCurrentMerchant
+      summary: The calling merchant's configuration
+      parameters:
+        - $ref: "#/components/parameters/CorrelationId"
+      responses:
+        "200":
+          description: The merchant
+          headers:
+            X-Correlation-ID:
+              $ref: "#/components/headers/CorrelationId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Merchant"
+        "401":
+          $ref: "#/components/responses/Error"
+
+components:
+  securitySchemes:
+    merchantToken:
+      type: oauth2
+      description: OAuth 2.0 client credentials; each merchant is a confidential client
+      flows:
+        clientCredentials:
+          tokenUrl: http://localhost:8180/realms/pssp/protocol/openid-connect/token
+          scopes:
+            payments:write: Create and cancel payments
+            payments:read: Read payments
+
+  parameters:
+    PaymentId:
+      name: paymentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique per intended operation; stored only as a SHA-256 hash
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 255
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      description: Generated by the gateway when absent and echoed on every response
+      schema:
+        type: string
+        format: uuid
+
+  headers:
+    CorrelationId:
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    Error:
+      description: Error
+      headers:
+        X-Correlation-ID:
+          $ref: "#/components/headers/CorrelationId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    PaymentMethod:
+      type: string
+      enum: [BANK_TRANSFER, CARD, MOBILE_MONEY]
+
+    PaymentStatus:
+      type: string
+      description: SUCCEEDED, DECLINED, FAILED and CANCELLED are final and never change
+      enum: [PENDING, ROUTED, SUBMITTED, UNKNOWN, SUCCEEDED, DECLINED, FAILED, CANCELLED]
+
+    CurrencyCode:
+      type: string
+      pattern: "^[A-Z]{3}$"
+
+    CreatePaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [merchant_reference, amount, currency, payment_method, customer]
+      properties:
+        merchant_reference:
+          type: string
+          minLength: 1
+          maxLength: 100
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Minor units, e.g. 5000000 is NGN 50,000.00
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        payment_method:
+          $ref: "#/components/schemas/PaymentMethod"
+        customer:
+          $ref: "#/components/schemas/Customer"
+        description:
+          type: string
+          maxLength: 500
+        return_url:
+          type: string
+          format: uri
+        metadata:
+          type: object
+          maxProperties: 20
+          additionalProperties:
+            type: string
+            maxLength: 500
+
+    Customer:
+      type: object
+      additionalProperties: false
+      required: [reference]
+      properties:
+        reference:
+          type: string
+          maxLength: 100
+        email:
+          type: string
+          format: email
+        country:
+          type: string
+          pattern: "^[A-Z]{2}$"
+
+    Payment:
+      type: object
+      required: [id, merchant_reference, amount, currency, status, payment_method, created_at, links]
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchant_reference:
+          type: string
+        amount:
+          type: integer
+          format: int64
+        currency:
+          $ref: "#/components/schemas/CurrencyCode"
+        status:
+          $ref: "#/components/schemas/PaymentStatus"
+        payment_method:
+          $ref: "#/components/schemas/PaymentMethod"
+        provider_reference:
+          type: [string, "null"]
+        failure_code:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        links:
+          type: object
+          required: [self]
+          properties:
+            self:
+              type: string
+            events:
+              type: string
+
+    PaymentEvent:
+      type: object
+      required: [version, event_type, new_status, occurred_at]
+      properties:
+        version:
+          type: integer
+          format: int64
+        event_type:
+          type: string
+        previous_status:
+          oneOf:
+            - $ref: "#/components/schemas/PaymentStatus"
+            - type: "null"
+        new_status:
+          $ref: "#/components/schemas/PaymentStatus"
+        reason:
+          type: [string, "null"]
+        occurred_at:
+          type: string
+          format: date-time
+
+    Currency:
+      type: object
+      required: [code, exponent]
+      properties:
+        code:
+          $ref: "#/components/schemas/CurrencyCode"
+        name:
+          type: string
+        exponent:
+          type: integer
+          minimum: 0
+          maximum: 4
+
+    Provider:
+      type: object
+      required: [id, name, methods, currencies, available]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        methods:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentMethod"
+        currencies:
+          type: array
+          items:
+            $ref: "#/components/schemas/CurrencyCode"
+        available:
+          type: boolean
+
+    Merchant:
+      type: object
+      required: [id, merchant_code, legal_name, country_code, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        merchant_code:
+          type: string
+        legal_name:
+          type: string
+        country_code:
+          type: string
+        status:
+          type: string
+          enum: [PENDING, ACTIVE, SUSPENDED]
+        currencies:
+          type: array
+          items:
+            $ref: "#/components/schemas/CurrencyCode"
+        payment_methods:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentMethod"
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, correlation_id, retryable]
+          properties:
+            code:
+              type: string
+              description: One of contracts/error-codes/errors.yaml
+            message:
+              type: string
+            correlation_id:
+              type: string
+              format: uuid
+            retryable:
+              type: boolean

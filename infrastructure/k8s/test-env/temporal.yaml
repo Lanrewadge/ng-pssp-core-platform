@@ -1,0 +1,61 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: temporal
+  namespace: pssp
+spec:
+  selector:
+    app: temporal
+  ports:
+    - name: grpc
+      port: 7233
+    - name: ui
+      port: 8233
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: temporal
+  namespace: pssp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: temporal
+  template:
+    metadata:
+      labels:
+        app: temporal
+    spec:
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: temporal
+          image: temporalio/temporal:1.11.0
+          args: ["server", "start-dev", "--ip", "0.0.0.0", "--namespace", "pssp"]
+          ports:
+            - containerPort: 7233
+            - containerPort: 8233
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 1Gi }
+          readinessProbe:
+            tcpSocket:
+              port: 7233
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

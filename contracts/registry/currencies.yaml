@@ -1,0 +1,30 @@
+# Currency registry: amounts are integer minor units, exponent = digits after the decimal point; simulation targets only
+currencies:
+  - code: NGN
+    name: Nigerian naira
+    exponent: 2
+    minor_unit: kobo
+  - code: USD
+    name: US dollar
+    exponent: 2
+    minor_unit: cent
+  - code: GBP
+    name: British pound
+    exponent: 2
+    minor_unit: penny
+  - code: EUR
+    name: Euro
+    exponent: 2
+    minor_unit: cent
+  - code: GHS
+    name: Ghanaian cedi
+    exponent: 2
+    minor_unit: pesewa
+  - code: KES
+    name: Kenyan shilling
+    exponent: 2
+    minor_unit: cent
+  - code: ZAR
+    name: South African rand
+    exponent: 2
+    minor_unit: cent

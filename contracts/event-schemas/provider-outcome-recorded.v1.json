@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Lanrewadge/ng-pssp-core-platform/contracts/event-schemas/provider-outcome-recorded.v1.json",
+  "title": "ProviderOutcomeRecordedData",
+  "description": "data of provider.outcome_recorded; feeds routing statistics.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["payment_id", "attempt_number", "provider_id", "outcome", "latency_ms"],
+  "properties": {
+    "payment_id": { "type": "string", "format": "uuid" },
+    "attempt_number": { "type": "integer", "minimum": 1 },
+    "provider_id": { "type": "string" },
+    "decision_id": { "type": ["string", "null"], "format": "uuid" },
+    "outcome": { "enum": ["SUCCEEDED", "DECLINED", "NOT_PROCESSED", "TIMEOUT", "ERROR"] },
+    "latency_ms": { "type": "integer", "minimum": 0 }
+  }
+}

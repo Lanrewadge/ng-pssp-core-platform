@@ -1,0 +1,92 @@
+asyncapi: 3.1.0
+info:
+  title: NG PSSP payment events
+  version: 1.0.0
+  contact:
+    name: NG PSSP maintainers
+    url: https://github.com/Lanrewadge/ng-pssp-core-platform
+  license:
+    name: Proprietary
+  tags:
+    - name: payments
+  description: |
+    Events are written to an outbox in the same transaction as the state change, then relayed to Kafka.
+    Delivery is at-least-once; consumers deduplicate on `event_id` with an inbox table.
+    Partition key is the payment id, so events for one payment stay in order.
+
+servers:
+  local:
+    host: localhost:29092
+    protocol: kafka
+    description: Docker Compose broker
+
+channels:
+  paymentEvents:
+    address: payments.payment-events.v1
+    messages:
+      paymentStatusChanged:
+        $ref: "#/components/messages/PaymentStatusChanged"
+  providerOutcomes:
+    address: payments.provider-outcomes.v1
+    messages:
+      providerOutcomeRecorded:
+        $ref: "#/components/messages/ProviderOutcomeRecorded"
+
+operations:
+  publishPaymentEvents:
+    action: send
+    summary: payment-service publishes every payment status change
+    description: Emitted once per committed status change, in order per payment, via the outbox.
+    channel:
+      $ref: "#/channels/paymentEvents"
+  publishProviderOutcomes:
+    action: send
+    summary: payment-service publishes the result of each provider attempt
+    description: Emitted after every provider attempt, including timeouts, for routing statistics.
+    channel:
+      $ref: "#/channels/providerOutcomes"
+  consumeProviderOutcomes:
+    action: receive
+    summary: orchestration-service updates provider statistics
+    description: Deduplicated on event_id through an inbox table before statistics change.
+    channel:
+      $ref: "#/channels/providerOutcomes"
+
+components:
+  messages:
+    PaymentStatusChanged:
+      name: payment.status_changed
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "../event-schemas/envelope.v1.json"
+          - type: object
+            properties:
+              event_type:
+                const: payment.status_changed
+              data:
+                $ref: "../event-schemas/payment-status-changed.v1.json"
+    ProviderOutcomeRecorded:
+      name: provider.outcome_recorded
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/KafkaHeaders"
+      payload:
+        allOf:
+          - $ref: "../event-schemas/envelope.v1.json"
+          - type: object
+            properties:
+              event_type:
+                const: provider.outcome_recorded
+              data:
+                $ref: "../event-schemas/provider-outcome-recorded.v1.json"
+  schemas:
+    KafkaHeaders:
+      type: object
+      properties:
+        correlation_id:
+          type: string
+        event_type:
+          type: string

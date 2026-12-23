@@ -1,0 +1,23 @@
+# Build output
+target/
+bin/
+dist/
+*.class
+*.jar
+coverage.out
+
+# IDE and OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+
+# Local state and secrets
+.env
+.env.*
+*.pem
+*.key
+*.tfstate
+*.tfstate.*
+.terraform/
+.local/

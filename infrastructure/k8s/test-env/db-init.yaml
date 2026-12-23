@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-init-sql
+  namespace: pssp
+data:
+  init.sql: |
+    \set ON_ERROR_STOP on
+    CREATE TEMP TABLE svc(role_name text, db_name text, pw text);
+    INSERT INTO svc VALUES
+      ('merchant_svc', 'merchant_db', :'merchant_pw'),
+      ('payment_svc', 'payment_db', :'payment_pw'),
+      ('orchestration_svc', 'orchestration_db', :'orchestration_pw'),
+      ('mockbank_svc', 'mockbank_db', :'mockbank_pw');
+    SELECT format('CREATE ROLE %I LOGIN', role_name) FROM svc
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = svc.role_name) \gexec
+    SELECT format('ALTER ROLE %I PASSWORD %L', role_name, pw) FROM svc \gexec
+    SELECT format('GRANT %I TO CURRENT_USER', role_name) FROM svc \gexec
+    SELECT format('CREATE DATABASE %I OWNER %I', db_name, role_name) FROM svc
+      WHERE NOT EXISTS (SELECT 1 FROM pg_database d WHERE d.datname = svc.db_name) \gexec
+    SELECT format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', db_name) FROM svc \gexec
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-init
+  namespace: pssp
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: psql
+          image: postgres:19-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              s=/mnt/secrets
+              export PGPASSWORD="$(cat $s/pg-admin-password)"
+              psql "host=$PGHOST user=$PGADMIN dbname=postgres sslmode=require connect_timeout=10" \
+                -v merchant_pw="$(cat $s/pg-merchant-svc-password)" \
+                -v payment_pw="$(cat $s/pg-payment-svc-password)" \
+                -v orchestration_pw="$(cat $s/pg-orchestration-svc-password)" \
+                -v mockbank_pw="$(cat $s/pg-mockbank-svc-password)" \
+                -f /sql/init.sql
+              echo "databases ready"
+          envFrom:
+            - configMapRef:
+                name: pssp-infra
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: pssp-keyvault
+        - name: sql
+          configMap:
+            name: db-init-sql

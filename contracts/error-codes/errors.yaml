@@ -1,0 +1,70 @@
+# Public error codes: the only codes the API may return; both Java and Go services are generated or tested against this file
+errors:
+  INVALID_REQUEST:
+    http_status: 400
+    retryable: false
+    message: The request is invalid.
+  UNAUTHORIZED:
+    http_status: 401
+    retryable: false
+    message: Authentication is required.
+  FORBIDDEN:
+    http_status: 403
+    retryable: false
+    message: You are not allowed to perform this operation.
+  NOT_FOUND:
+    http_status: 404
+    retryable: false
+    message: The resource was not found.
+  MERCHANT_SUSPENDED:
+    http_status: 403
+    retryable: false
+    message: The merchant account is suspended.
+  INSUFFICIENT_PAYMENT_INFORMATION:
+    http_status: 422
+    retryable: false
+    message: The payment is missing information required by the payment method.
+  UNSUPPORTED_CURRENCY:
+    http_status: 422
+    retryable: false
+    message: The currency is not supported for this merchant or payment method.
+  IDEMPOTENCY_KEY_REQUIRED:
+    http_status: 400
+    retryable: false
+    message: An Idempotency-Key header is required.
+  IDEMPOTENCY_CONFLICT:
+    http_status: 409
+    retryable: false
+    message: The idempotency key was used with a different request.
+  INVALID_STATE:
+    http_status: 409
+    retryable: false
+    message: The payment is not in a state that allows this operation.
+  PROVIDER_UNAVAILABLE:
+    http_status: 503
+    retryable: true
+    message: No payment provider is currently available for this payment.
+  PAYMENT_PENDING:
+    http_status: 409
+    retryable: true
+    message: The payment outcome is not final yet.
+  PAYMENT_DECLINED:
+    http_status: 402
+    retryable: false
+    message: The payment was declined.
+  FX_QUOTE_EXPIRED:
+    http_status: 409
+    retryable: false
+    message: The FX quote has expired; request a new quote.
+  RATE_LIMIT_EXCEEDED:
+    http_status: 429
+    retryable: true
+    message: Too many requests.
+  RECONCILIATION_REQUIRED:
+    http_status: 409
+    retryable: false
+    message: The payment outcome needs reconciliation before it can change.
+  INTERNAL_ERROR:
+    http_status: 500
+    retryable: true
+    message: An unexpected error occurred.

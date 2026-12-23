@@ -1,0 +1,70 @@
+syntax = "proto3";
+
+package pssp.merchant.v1;
+
+option go_package = "github.com/Lanrewadge/ng-pssp-core-platform/gen/go/pssp/merchant/v1;merchantv1";
+option java_multiple_files = true;
+option java_package = "ng.pssp.merchant.v1";
+
+// Read-only merchant lookups used by the payment path.
+service MerchantService {
+  rpc GetMerchant(GetMerchantRequest) returns (GetMerchantResponse);
+  rpc CheckPaymentEligibility(CheckPaymentEligibilityRequest) returns (CheckPaymentEligibilityResponse);
+}
+
+enum MerchantStatus {
+  MERCHANT_STATUS_UNSPECIFIED = 0;
+  MERCHANT_STATUS_PENDING = 1;
+  MERCHANT_STATUS_ACTIVE = 2;
+  MERCHANT_STATUS_SUSPENDED = 3;
+}
+
+enum PaymentMethod {
+  PAYMENT_METHOD_UNSPECIFIED = 0;
+  PAYMENT_METHOD_BANK_TRANSFER = 1;
+  PAYMENT_METHOD_CARD = 2;
+  PAYMENT_METHOD_MOBILE_MONEY = 3;
+}
+
+message Merchant {
+  string id = 1;
+  string merchant_code = 2;
+  string legal_name = 3;
+  string country_code = 4;
+  MerchantStatus status = 5;
+  repeated string currencies = 6;
+  repeated PaymentMethod payment_methods = 7;
+  // Largest single payment allowed, in minor units of the payment currency.
+  int64 max_amount_minor = 8;
+}
+
+message GetMerchantRequest {
+  string merchant_code = 1;
+}
+
+message GetMerchantResponse {
+  Merchant merchant = 1;
+}
+
+message CheckPaymentEligibilityRequest {
+  string merchant_code = 1;
+  int64 amount_minor = 2;
+  string currency = 3;
+  PaymentMethod payment_method = 4;
+}
+
+enum IneligibilityReason {
+  INELIGIBILITY_REASON_UNSPECIFIED = 0;
+  INELIGIBILITY_REASON_MERCHANT_NOT_FOUND = 1;
+  INELIGIBILITY_REASON_MERCHANT_SUSPENDED = 2;
+  INELIGIBILITY_REASON_MERCHANT_NOT_ACTIVE = 3;
+  INELIGIBILITY_REASON_CURRENCY_NOT_ALLOWED = 4;
+  INELIGIBILITY_REASON_METHOD_NOT_ALLOWED = 5;
+  INELIGIBILITY_REASON_AMOUNT_ABOVE_LIMIT = 6;
+}
+
+message CheckPaymentEligibilityResponse {
+  bool eligible = 1;
+  IneligibilityReason reason = 2;
+  string merchant_id = 3;
+}

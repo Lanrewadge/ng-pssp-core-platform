@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Lanrewadge/ng-pssp-core-platform/contracts/event-schemas/payment-status-changed.v1.json",
+  "title": "PaymentStatusChangedData",
+  "description": "data of payment.status_changed; carries no customer personal data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["payment_id", "merchant_id", "amount", "currency", "payment_method", "new_status"],
+  "properties": {
+    "payment_id": { "type": "string", "format": "uuid" },
+    "merchant_id": { "type": "string", "format": "uuid" },
+    "amount": { "type": "integer", "minimum": 1 },
+    "currency": { "type": "string", "pattern": "^[A-Z]{3}$" },
+    "payment_method": { "enum": ["BANK_TRANSFER", "CARD", "MOBILE_MONEY"] },
+    "previous_status": { "enum": ["CREATED", "PENDING", "ROUTED", "SUBMITTED", "UNKNOWN", null] },
+    "new_status": { "enum": ["PENDING", "ROUTED", "SUBMITTED", "UNKNOWN", "SUCCEEDED", "DECLINED", "FAILED", "CANCELLED", "RECONCILIATION_REQUIRED"] },
+    "provider_id": { "type": ["string", "null"] },
+    "attempt_number": { "type": ["integer", "null"], "minimum": 1 },
+    "reason": { "type": ["string", "null"] }
+  }
+}

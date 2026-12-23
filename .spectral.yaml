@@ -1,0 +1,19 @@
+extends:
+  - spectral:oas
+  - spectral:asyncapi
+rules:
+  operation-description: off
+  # Contact is the repository URL; no personal email in public contracts.
+  asyncapi-info-contact-properties: off
+  oas3-api-servers: error
+  operation-operationId: error
+  operation-tags: error
+  pssp-snake-case-properties:
+    description: JSON properties are snake_case
+    severity: error
+    given: "$..properties"
+    then:
+      field: "@key"
+      function: pattern
+      functionOptions:
+        match: "^[a-z][a-z0-9_]*$"

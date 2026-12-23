@@ -1,0 +1,51 @@
+name: infrastructure
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install pinned tools
+        run: ./scripts/tools.sh
+      - name: fmt and validate
+        env:
+          TF_CLI_CONFIG_FILE: ${{ github.workspace }}/.local/terraformrc
+        run: |
+          mkdir -p .local/tf-plugin-cache
+          printf 'plugin_cache_dir = "%s"\n' "$PWD/.local/tf-plugin-cache" > .local/terraformrc
+          .local/bin/terraform fmt -check -recursive infrastructure/azure
+          .local/bin/terraform -chdir=infrastructure/azure/test-env init -backend=false -input=false -no-color
+          .local/bin/terraform -chdir=infrastructure/azure/test-env validate -no-color
+
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compose file is valid
+        run: docker compose config -q
+      - name: Infrastructure boots healthy
+        run: |
+          docker compose up -d --wait --wait-timeout 600 postgres kafka temporal keycloak
+          docker compose up --exit-code-from kafka-init kafka-init
+      - name: Databases, topics and realm exist
+        run: |
+          docker compose exec -T postgres psql -U postgres -tAc "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE datname LIKE '%_db'" | grep -qx "merchant_db,mockbank_db,orchestration_db,payment_db"
+          docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list | grep -q payments.provider-outcomes.v1
+          code=$(curl -s -o /dev/null -w '%{http_code}' -u merchant-demo-a:merchant-demo-a-local-only -d grant_type=client_credentials http://localhost:8180/realms/pssp/protocol/openid-connect/token)
+          test "$code" = 200
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=100
+      - name: Stop
+        if: always()
+        run: docker compose down -v
