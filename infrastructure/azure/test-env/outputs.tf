@@ -29,3 +29,11 @@ output "postgres_fqdn" {
 output "postgres_admin_login" {
   value = azurerm_postgresql_flexible_server.this.administrator_login
 }
+
+output "acr_name" {
+  value = azurerm_container_registry.this.name
+}
+
+output "acr_login_server" {
+  value = azurerm_container_registry.this.login_server
+}

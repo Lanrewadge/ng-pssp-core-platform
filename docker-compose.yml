@@ -78,6 +78,9 @@ services:
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       MERCHANT_DEMO_A_SECRET: merchant-demo-a-local-only
       MERCHANT_DEMO_B_SECRET: merchant-demo-b-local-only
+      MERCHANT_SERVICE_CLIENT_SECRET: merchant-service-local-only
+      PSSP_OPERATOR_SECRET: pssp-operator-local-only
+      PAYMENT_SERVICE_SECRET: payment-service-local-only
     ports:
       - "127.0.0.1:8180:8080"
     volumes:
@@ -87,6 +90,36 @@ services:
       interval: 10s
       timeout: 5s
       retries: 30
+
+  merchant-service:
+    build:
+      context: .
+      dockerfile: services/merchant-service/Dockerfile
+    image: pssp/merchant-service:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/merchant_db
+      DB_USER: merchant_svc
+      DB_PASSWORD: merchant-local-only
+      OIDC_ISSUER: http://localhost:8180/realms/pssp
+      OIDC_JWKS_URI: http://keycloak:8080/realms/pssp/protocol/openid-connect/certs
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_CLIENT_SECRET: merchant-service-local-only
+    ports:
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:9091:9090"
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /actuator/health/readiness HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
 
 volumes:
   pg-data:

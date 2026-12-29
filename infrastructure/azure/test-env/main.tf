@@ -158,3 +158,21 @@ resource "azurerm_key_vault_access_policy" "aks_secrets_provider" {
   object_id          = azurerm_kubernetes_cluster.this.key_vault_secrets_provider[0].secret_identity[0].object_id
   secret_permissions = ["Get"]
 }
+
+# Service images are built in the registry (az acr build) and pulled by the cluster's kubelet identity.
+resource "azurerm_container_registry" "this" {
+  name                          = "acr${replace(local.name, "-", "")}"
+  location                      = azurerm_resource_group.this.location
+  resource_group_name           = azurerm_resource_group.this.name
+  sku                           = "Basic"
+  admin_enabled                 = false
+  public_network_access_enabled = true
+  tags                          = local.tags
+}
+
+resource "azurerm_role_assignment" "aks_acr_pull" {
+  scope                            = azurerm_container_registry.this.id
+  role_definition_name             = "AcrPull"
+  principal_id                     = azurerm_kubernetes_cluster.this.kubelet_identity[0].object_id
+  skip_service_principal_aad_check = true
+}

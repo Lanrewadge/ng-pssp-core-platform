@@ -28,6 +28,10 @@ errors:
     http_status: 422
     retryable: false
     message: The currency is not supported for this merchant or payment method.
+  MERCHANT_ALREADY_EXISTS:
+    http_status: 409
+    retryable: false
+    message: A merchant with this code already exists.
   IDEMPOTENCY_KEY_REQUIRED:
     http_status: 400
     retryable: false

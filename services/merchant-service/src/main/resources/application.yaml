@@ -1,0 +1,55 @@
+spring:
+  application:
+    name: merchant-service
+  config:
+    import: optional:configtree:${SECRETS_DIR:/mnt/secrets}/
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/merchant_db}
+    username: ${DB_USER:merchant_svc}
+    password: ${DB_PASSWORD:${pg-merchant-svc-password:}}
+    hikari:
+      maximum-pool-size: 10
+      schema: merchant
+  flyway:
+    schemas: merchant
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+  threads:
+    virtual:
+      enabled: true
+  grpc:
+    server:
+      port: ${GRPC_PORT:9090}
+      reflection:
+        enabled: false
+      health:
+        enabled: true
+
+server:
+  port: ${HTTP_PORT:8081}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+pssp:
+  security:
+    issuer: ${OIDC_ISSUER:http://localhost:8180/realms/pssp}
+    jwk-set-uri: ${OIDC_JWKS_URI:${pssp.security.issuer}/protocol/openid-connect/certs}
+  keycloak:
+    base-url: ${KEYCLOAK_URL:http://localhost:8180}
+    realm: ${KEYCLOAK_REALM:pssp}
+    client-id: merchant-service
+    client-secret: ${KEYCLOAK_CLIENT_SECRET:${keycloak-merchant-service-secret:}}
+    merchant-scopes: [basic, "payments:write", "payments:read", pssp-audience]
+    reconcile-interval: ${RECONCILE_INTERVAL:PT30S}

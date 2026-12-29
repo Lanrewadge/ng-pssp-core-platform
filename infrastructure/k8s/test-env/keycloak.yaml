@@ -55,6 +55,9 @@ spec:
               export KC_BOOTSTRAP_ADMIN_PASSWORD="$(cat $s/keycloak-admin-secret)"
               export MERCHANT_DEMO_A_SECRET="$(cat $s/merchant-demo-a-secret)"
               export MERCHANT_DEMO_B_SECRET="$(cat $s/merchant-demo-b-secret)"
+              export MERCHANT_SERVICE_CLIENT_SECRET="$(cat $s/keycloak-merchant-service-secret)"
+              export PSSP_OPERATOR_SECRET="$(cat $s/pssp-operator-secret)"
+              export PAYMENT_SERVICE_SECRET="$(cat $s/payment-service-secret)"
               exec /opt/keycloak/bin/kc.sh start-dev --import-realm --health-enabled=true
           env:
             - { name: KC_BOOTSTRAP_ADMIN_USERNAME, value: admin }

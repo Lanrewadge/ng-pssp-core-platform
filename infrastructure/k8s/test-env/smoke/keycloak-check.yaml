@@ -33,10 +33,9 @@ spec:
               for m in a b; do
                 code=$(token merchant-demo-$m "$(cat $s/merchant-demo-$m-secret)")
                 c=$(claims)
-                want=$(echo "DEMO_$m" | tr a-z A-Z)
-                if [ "$code" = 200 ] && echo "$c" | grep -q "\"merchant_code\":\"$want\"" \
+                if [ "$code" = 200 ] && echo "$c" | grep -q "\"azp\":\"merchant-demo-$m\"" \
                   && echo "$c" | grep -q '"pssp-api"' && echo "$c" | grep -q 'payments:write'; then
-                  ok "merchant-demo-$m gets a token with merchant_code $want, audience pssp-api, scope payments:write"
+                  ok "merchant-demo-$m gets a token as itself (azp), audience pssp-api, scope payments:write"
                 else
                   bad "merchant-demo-$m token: http $code claims $c"
                 fi

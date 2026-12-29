@@ -1,0 +1,101 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: smoke-merchant
+  namespace: pssp
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: grpcurl
+          image: fullstorydev/grpcurl:v1.9.3-alpine
+          command: ["cp", "/bin/grpcurl", "/tools/grpcurl"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tools
+              mountPath: /tools
+      containers:
+        - name: check
+          image: curlimages/curl:8.24.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              s=/mnt/secrets; fail=0; api=http://merchant-service:8081
+              ok() { echo "PASS $1"; }
+              bad() { echo "FAIL $1"; fail=1; }
+              token() { curl -s -o /tmp/t -w '%{http_code}' -u "$1:$2" -d grant_type=client_credentials http://keycloak:8080/realms/pssp/protocol/openid-connect/token; }
+              bearer() { token "$1" "$2" >/dev/null; sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' /tmp/t; }
+              http() { curl -s -o /tmp/b -w '%{http_code}' -X "$1" -H "Authorization: Bearer $3" -H 'Content-Type: application/json' ${4:+-d "$4"} "$api$2"; }
+              elig() {
+                /tools/grpcurl -plaintext -import-path /proto -proto pssp/merchant/v1/merchant.proto ${2:+-H "authorization: Bearer $2"} \
+                  -d "{\"merchant_code\":\"$1\",\"amount_minor\":100,\"currency\":\"NGN\",\"payment_method\":\"PAYMENT_METHOD_CARD\"}" \
+                  merchant-service:9090 pssp.merchant.v1.MerchantService/CheckPaymentEligibility 2>&1
+              }
+              op=$(bearer pssp-operator "$(cat $s/pssp-operator-secret)")
+              svc=$(bearer payment-service "$(cat $s/payment-service-secret)")
+              code="SMOKE_$(date +%s)"; client="merchant-$(echo "$code" | tr 'A-Z_' 'a-z-')"
+
+              c=$(http POST /internal/v1/merchants "$op" "{\"merchant_code\":\"$code\",\"legal_name\":\"Smoke Test Ltd\",\"country_code\":\"NG\",\"currencies\":[\"NGN\"],\"payment_methods\":[\"CARD\"],\"max_amount_minor\":100000}")
+              secret=$(sed -n 's/.*"client_secret":"\([^"]*\)".*/\1/p' /tmp/b)
+              [ "$c" = 201 ] && [ -n "$secret" ] && ok "operator onboards $code and receives its client secret once" || bad "create returned $c"
+              c=$(token "$client" "$secret"); [ "$c" != 200 ] && ok "pending merchant cannot get a token ($c)" || bad "pending merchant got a token"
+
+              c=$(http POST "/internal/v1/merchants/$code/activate" "$op"); [ "$c" = 200 ] && ok "operator activates $code" || bad "activate returned $c"
+              mt=$(bearer "$client" "$secret")
+              c=$(http GET /v1/merchants/me "$mt")
+              grep -q "\"merchant_code\":\"$code\"" /tmp/b && [ "$c" = 200 ] && ok "new merchant token identifies $code: /v1/merchants/me works" || bad "/v1/merchants/me returned $c"
+              elig "$code" "$svc" | grep -q '"eligible": true' && ok "gRPC eligibility: active merchant is eligible" || bad "eligibility for active merchant: $(elig "$code" "$svc")"
+              elig "$code" | grep -q Unauthenticated && ok "gRPC without a service token is rejected (Unauthenticated)" || bad "gRPC without token was not rejected"
+              elig "$code" "$mt" | grep -q PermissionDenied && ok "gRPC with a merchant token is rejected (PermissionDenied)" || bad "gRPC with merchant token was not rejected"
+              c=$(http GET /internal/v1/merchants "$mt"); [ "$c" = 403 ] && ok "merchant token cannot use the admin API (403)" || bad "admin API with merchant token returned $c"
+
+              c=$(http POST "/internal/v1/merchants/$code/suspend" "$op" '{"reason":"smoke test"}'); [ "$c" = 200 ] && ok "operator suspends $code" || bad "suspend returned $c"
+              c=$(token "$client" "$secret"); [ "$c" != 200 ] && ok "suspended merchant cannot get a token ($c)" || bad "suspended merchant still gets tokens"
+              elig "$code" "$svc" | grep -q MERCHANT_SUSPENDED && ok "gRPC eligibility returns MERCHANT_SUSPENDED" || bad "eligibility after suspend: $(elig "$code" "$svc")"
+              c=$(http POST "/internal/v1/merchants/$code/reactivate" "$op"); t=$(token "$client" "$secret")
+              [ "$c" = 200 ] && [ "$t" = 200 ] && ok "reactivated merchant gets tokens again" || bad "reactivate $c token $t"
+              exit $fail
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: tools
+              mountPath: /tools
+              readOnly: true
+            - name: proto
+              mountPath: /proto/pssp/merchant/v1
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: pssp-keyvault
+        - name: tools
+          emptyDir: {}
+        - name: proto
+          configMap:
+            name: merchant-proto
+        - name: tmp
+          emptyDir: {}

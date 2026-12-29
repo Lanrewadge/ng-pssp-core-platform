@@ -13,3 +13,4 @@
 | [0009](0009-temporal-payment-lifecycle.md) | Temporal runs the payment lifecycle |
 | [0010](0010-intelligence-policy-execution.md) | Intelligence recommends, policy authorises, services execute |
 | [0011](0011-azure-test-environment.md) | Cloud tests run on an ephemeral Azure environment |
+| [0012](0012-merchant-identity.md) | Each merchant is a Keycloak client owned by merchant-service |

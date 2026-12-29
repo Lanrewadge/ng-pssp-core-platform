@@ -24,8 +24,8 @@ It is the first of six repositories in one payments ecosystem:
 | Step | Scope | State |
 |---|---|---|
 | 1 | Contracts, local infrastructure, Azure test environment, CI | ✅ |
-| 2 | merchant-service + Keycloak merchant clients | 🔜 |
-| 3 | payment-service: idempotency, state machine, payment events | |
+| 2 | merchant-service + Keycloak merchant clients | ✅ |
+| 3 | payment-service: idempotency, state machine, payment events | 🔜 |
 | 4 | mock-bank with behaviour profiles and signed callbacks | |
 | 5 | orchestration-service: routing policy and circuit breakers | |
 | 6 | Temporal `PaymentWorkflow`: UNKNOWN resolution and failover | |
@@ -49,6 +49,7 @@ flowchart LR
     PS -->|outbox relay| K[(Kafka)]
     K --> OS
     KC[Keycloak] -.-> GW
+    MS -.->|provisions merchant clients| KC
 
     PS --- PDB[(payment_db)]
     MS --- MDB[(merchant_db)]
@@ -88,7 +89,7 @@ Everything services exchange is defined in [`contracts/`](contracts) before any 
 | Contract | File |
 |---|---|
 | Public REST API (OpenAPI 3.1) | [`contracts/openapi/payments.v1.yaml`](contracts/openapi/payments.v1.yaml) |
-| Events (AsyncAPI 3.0 + JSON Schema 2020-12) | [`contracts/asyncapi/payments.v1.yaml`](contracts/asyncapi/payments.v1.yaml), [`contracts/event-schemas/`](contracts/event-schemas) |
+| Events (AsyncAPI 3.1 + JSON Schema 2020-12) | [`contracts/asyncapi/payments.v1.yaml`](contracts/asyncapi/payments.v1.yaml), [`contracts/event-schemas/`](contracts/event-schemas) |
 | Internal gRPC | [`merchant.v1`](contracts/protobuf/pssp/merchant/v1/merchant.proto), [`routing.v1`](contracts/protobuf/pssp/routing/v1/routing.proto) |
 | Error codes | [`contracts/error-codes/errors.yaml`](contracts/error-codes/errors.yaml) |
 | Currencies and minor units | [`contracts/registry/currencies.yaml`](contracts/registry/currencies.yaml) |
@@ -101,6 +102,7 @@ Needs Docker.
 
 ```bash
 make up              # Postgres 19, Kafka 4.4 (KRaft), Temporal, Keycloak 26.8
+docker compose up -d --build --wait merchant-service
 make contracts-lint  # Spectral + buf
 make down
 ```
@@ -111,6 +113,7 @@ make down
 | Kafka | `localhost:29092` |
 | Temporal UI | http://localhost:8233 |
 | Keycloak | http://localhost:8180 (realm `pssp`) |
+| merchant-service | http://localhost:8081 (REST), `localhost:9091` (gRPC `merchant.v1`) |
 
 Get a merchant token:
 
@@ -118,6 +121,28 @@ Get a merchant token:
 curl -s -u merchant-demo-a:merchant-demo-a-local-only -d grant_type=client_credentials \
   http://localhost:8180/realms/pssp/protocol/openid-connect/token
 ```
+
+### Onboard a merchant
+
+merchant-service creates each merchant as its own Keycloak client (`merchant-<code>`, e.g. `merchant-acme-pay`) and returns the client secret once ([ADR-0012](docs/adr/0012-merchant-identity.md)). The token's `azp` claim identifies the merchant. A merchant starts `PENDING`; its client is enabled only while it is `ACTIVE`.
+
+```bash
+OP=$(curl -s -u pssp-operator:pssp-operator-local-only -d grant_type=client_credentials \
+  http://localhost:8180/realms/pssp/protocol/openid-connect/token | jq -r .access_token)
+
+curl -s -X POST http://localhost:8081/internal/v1/merchants -H "Authorization: Bearer $OP" -H "Content-Type: application/json" \
+  -d '{"merchant_code":"ACME_PAY","legal_name":"Acme Pay Ltd","country_code":"NG","currencies":["NGN"],"payment_methods":["CARD"],"max_amount_minor":5000000}'
+curl -s -X POST http://localhost:8081/internal/v1/merchants/ACME_PAY/activate -H "Authorization: Bearer $OP"
+```
+
+| Endpoint | Caller |
+|---|---|
+| `POST /internal/v1/merchants`, `GET /internal/v1/merchants[/{code}]`, `PATCH /internal/v1/merchants/{code}` | operator (realm role `operator`, audience `pssp-internal`) |
+| `POST /internal/v1/merchants/{code}/activate`, `/suspend` (reason required), `/reactivate`, `GET .../status-history` | operator |
+| `GET /v1/merchants/me` | the merchant itself (its own token) |
+| gRPC `MerchantService/GetMerchant`, `CheckPaymentEligibility` | internal services (realm role `pssp-service`, audience `pssp-internal`) |
+
+The database enforces the lifecycle (`PENDING → ACTIVE ⇄ SUSPENDED`) and keeps an append-only status history with the reason and the acting client.
 
 `*-local-only` values exist only for this local stack.
 
@@ -137,10 +162,13 @@ make azure-destroy
 flowchart LR
     R[Test runner] -->|authorised IP only| API[AKS 1.37 API]
     R -->|authorised IP only| KV[Key Vault]
+    R -->|az acr build| ACR[Container registry]
+    ACR -->|AcrPull| AKS
     subgraph AKS[AKS: Azure CNI overlay + Cilium]
       KF[Kafka 4.4]
       TP[Temporal]
       KC[Keycloak]
+      MS[merchant-service]
       J[db-init / smoke jobs]
     end
     KV -->|CSI driver, files only| AKS
@@ -153,7 +181,8 @@ What a run proves:
 - Key Vault secrets reach pods through the CSI driver
 - Kafka topics exist with the right partitions, and a produce and consume round trip works
 - the Temporal namespace is registered
-- each merchant client gets a token with its `merchant_code`, the `pssp-api` audience and the payment scopes; a wrong secret is rejected
+- each demo merchant gets a token as itself (`azp`), with the `pssp-api` audience and the payment scopes; a wrong secret is rejected
+- merchant-service, built in the registry, onboards a merchant end to end: the secret is returned once, a pending or suspended merchant cannot get tokens, `/v1/merchants/me` works with the new token, gRPC eligibility follows the status (`MERCHANT_SUSPENDED` after suspension), and gRPC rejects callers without the `pssp-service` role
 
 Secrets are generated by Terraform as ephemeral values and written only to Key Vault and Postgres, never to Terraform state. A run costs well under one US dollar.
 
@@ -166,7 +195,7 @@ infrastructure/local/  Postgres init and Keycloak realm for Docker Compose
 infrastructure/azure/  Terraform for the ephemeral Azure test environment
 infrastructure/k8s/    workloads and smoke checks for AKS
 scripts/               pinned tool installer, Azure test runner
-services/              service code (from step 2)
+services/              merchant-service (Java 25, Spring Boot 4.2)
 ```
 
 ## Security

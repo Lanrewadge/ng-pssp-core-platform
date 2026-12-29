@@ -4,6 +4,7 @@ set -euo pipefail
 
 TERRAFORM_VERSION=1.17.3
 KUBECTL_VERSION=v1.38.0
+MAVEN_VERSION=3.10.3
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="$ROOT/.local/bin"
@@ -38,5 +39,17 @@ if [[ "$("$BIN/kubectl" version --client -o json 2>/dev/null | grep -o '"gitVers
   install -m 0755 "$TMP/kubectl" "$BIN/kubectl"
 fi
 
-"$BIN/terraform" version | head -1
-"$BIN/kubectl" version --client | head -1
+if [[ "$("$ROOT/.local/maven/bin/mvn" -v 2>/dev/null | head -1 | grep -o "Maven [0-9.]*" | cut -d" " -f2)" != "$MAVEN_VERSION" ]] && command -v java >/dev/null; then
+  tgz="apache-maven-${MAVEN_VERSION}-bin.tar.gz"
+  base="https://repo1.maven.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}"
+  fetch "$base/$tgz" "$TMP/$tgz"
+  fetch "$base/$tgz.sha512" "$TMP/$tgz.sha512"
+  echo "$(cut -d" " -f1 "$TMP/$tgz.sha512")  $TMP/$tgz" | sha512sum -c -
+  rm -rf "$ROOT/.local/maven" && mkdir -p "$ROOT/.local/maven"
+  tar -xzf "$TMP/$tgz" -C "$ROOT/.local/maven" --strip-components=1
+  ln -sf "$ROOT/.local/maven/bin/mvn" "$BIN/mvn"
+fi
+
+"$BIN/terraform" version | sed -n 1p
+"$BIN/kubectl" version --client | sed -n 1p
+if [[ -x "$BIN/mvn" ]]; then "$BIN/mvn" -v | sed -n 1p; fi

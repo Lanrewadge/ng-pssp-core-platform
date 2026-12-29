@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provisions the Azure test environment, runs the smoke checks, then destroys everything (KEEP=1 skips the destroy).
+# Provisions the Azure test environment, deploys merchant-service, runs the smoke checks, then destroys everything (KEEP=1 skips the destroy).
 set -euo pipefail
 
 : "${AZURE_SUBSCRIPTION_ID:?set AZURE_SUBSCRIPTION_ID to the test subscription}"
@@ -51,7 +51,7 @@ if [[ "${1:-}" == destroy ]]; then
 fi
 trap teardown EXIT
 
-log "provisioning AKS, Postgres and Key Vault"
+log "provisioning AKS, Postgres, Key Vault and the container registry"
 applied=0
 for n in 1 2 3; do
   if tf apply -auto-approve -no-color -input=false "${TFVARS[@]}" >"$STATE/apply.log" 2>&1; then applied=1; break; fi
@@ -64,8 +64,14 @@ out() { tf output -raw "$1"; }
 RG="$(out resource_group_name)"
 az aks get-credentials --resource-group "$RG" --name "$(out aks_name)" --admin --file "$KUBECONFIG" --overwrite-existing --only-show-errors
 
+log "building merchant-service in the registry"
+IMAGE="$(out acr_login_server)/merchant-service:$(git -C "$ROOT" rev-parse --short HEAD)-$(date +%s)"
+az acr build --registry "$(out acr_name)" --image "${IMAGE#*/}" --file "$ROOT/services/merchant-service/Dockerfile" \
+  --only-show-errors "$ROOT" >"$STATE/acr-build.log" 2>&1 &
+BUILD_PID=$!
+
 log "deploying infrastructure workloads"
-"$K" apply -f "$K8S/namespace.yaml"
+retry "$K" apply -f "$K8S/namespace.yaml"
 sed -e "s/__IDENTITY_CLIENT_ID__/$(out kv_identity_client_id)/" \
   -e "s/__KEY_VAULT_NAME__/$(out key_vault_name)/" \
   -e "s/__TENANT_ID__/$(out tenant_id)/" "$K8S/secretproviderclass.tmpl.yaml" | "$K" apply -f -
@@ -73,7 +79,7 @@ sed -e "s/__IDENTITY_CLIENT_ID__/$(out kv_identity_client_id)/" \
   --from-literal=PGADMIN="$(out postgres_admin_login)" --dry-run=client -o yaml | "$K" apply -f -
 "$K" -n pssp create configmap keycloak-realm --from-file=realm-pssp.json="$ROOT/infrastructure/local/keycloak/realm-pssp.json" \
   --dry-run=client -o yaml | "$K" apply -f -
-"$K" apply -f "$K8S/db-init.yaml" -f "$K8S/kafka.yaml" -f "$K8S/temporal.yaml" -f "$K8S/keycloak.yaml"
+retry "$K" apply -f "$K8S/db-init.yaml" -f "$K8S/kafka.yaml" -f "$K8S/temporal.yaml" -f "$K8S/keycloak.yaml"
 
 wait_job() {
   if ! "$K" -n pssp wait --for=condition=complete "job/$1" --timeout="$2"; then
@@ -88,12 +94,22 @@ wait_job kafka-topics 5m
 "$K" -n pssp rollout status deployment/temporal --timeout=10m
 "$K" -n pssp rollout status deployment/keycloak --timeout=15m
 
+log "deploying merchant-service"
+if ! wait "$BUILD_PID"; then tail -40 "$STATE/acr-build.log"; exit 1; fi
+"$K" -n pssp create configmap merchant-proto --from-file="$ROOT/contracts/protobuf/pssp/merchant/v1/merchant.proto" \
+  --dry-run=client -o yaml | "$K" apply -f -
+sed "s|__IMAGE__|$IMAGE|" "$K8S/merchant-service.yaml" | "$K" apply -f -
+if ! "$K" -n pssp rollout status deployment/merchant-service --timeout=10m; then
+  "$K" -n pssp logs deployment/merchant-service --tail=60 || true
+  exit 1
+fi
+
 log "smoke checks"
 FAILED=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAILED=1; }
 
-for j in postgres-check keycloak-check; do
+for j in postgres-check keycloak-check merchant-check; do
   "$K" apply -f "$K8S/smoke/$j.yaml" >/dev/null
   name="smoke-${j%-check}"
   for _ in $(seq 1 60); do
