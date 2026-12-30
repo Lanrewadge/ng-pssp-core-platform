@@ -1,0 +1,134 @@
+# API checks run first and hand their results and payment ids to the database checks
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: smoke-payment
+  namespace: pssp
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: api
+          image: curlimages/curl:8.24.0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              s=/mnt/secrets; w=/work; api=http://payment-service:8082; ms=http://merchant-service:8081
+              ok() { echo "PASS $1" >>$w/results; }
+              bad() { echo "FAIL $1" >>$w/results; }
+              token() { curl -s -o /tmp/t -w '%{http_code}' -u "$1:$2" -d grant_type=client_credentials http://keycloak:8080/realms/pssp/protocol/openid-connect/token; }
+              bearer() { token "$1" "$2" >/dev/null; sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' /tmp/t; }
+              pay() { curl -s -o "${4:-/tmp/b}" -D /tmp/h -w '%{http_code}' -X POST -H "Authorization: Bearer $1" -H 'Content-Type: application/json' ${2:+-H "Idempotency-Key: $2"} -d "$3" "$api/v1/payments"; }
+              get() { curl -s -o /tmp/b -w '%{http_code}' -X "${3:-GET}" -H "Authorization: Bearer $2" ${4:+-H "Idempotency-Key: $4"} "$api$1"; }
+              body() { echo "{\"merchant_reference\":\"$1\",\"amount\":${2:-150000},\"currency\":\"${3:-NGN}\",\"payment_method\":\"${4:-CARD}\",\"customer\":{\"reference\":\"cust-smoke\"}}"; }
+              idof() { sed -n 's/^{"id":"\([^"]*\)".*/\1/p' "${1:-/tmp/b}"; }
+              errof() { sed -n 's/.*"code":"\([^"]*\)".*/\1/p' /tmp/b; }
+              ts=$(date +%s)
+              a=$(bearer merchant-demo-a "$(cat $s/merchant-demo-a-secret)")
+              b=$(bearer merchant-demo-b "$(cat $s/merchant-demo-b-secret)")
+
+              k="smoke-$ts-1"; ref="smoke-$ts-single"
+              c=$(pay "$a" "$k" "$(body $ref)"); id=$(idof)
+              [ "$c" = 202 ] && [ -n "$id" ] && grep -qi "^location: /v1/payments/$id" /tmp/h && ok "payment accepted (202, PENDING) with Location" || bad "create returned $c: $(cat /tmp/b)"
+              c=$(pay "$a" "$k" "$(body $ref)")
+              [ "$c" = 200 ] && [ "$(idof)" = "$id" ] && grep -qi '^idempotent-replayed: true' /tmp/h && ok "same key and request replays the original payment (200)" || bad "replay returned $c"
+              c=$(pay "$a" "$k" "$(body $ref 150001)")
+              [ "$c" = 409 ] && [ "$(errof)" = IDEMPOTENCY_CONFLICT ] && ok "same key with a different amount is 409 IDEMPOTENCY_CONFLICT" || bad "conflict returned $c"
+
+              pk="smoke-$ts-par"; pref="smoke-$ts-parallel"
+              for i in 1 2 3 4 5; do (pay "$a" "$pk" "$(body $pref)" "/tmp/p$i" >"/tmp/c$i") & done; wait
+              n202=$(for i in 1 2 3 4 5; do cat /tmp/c$i; echo; done | grep -c '^202$' || true)
+              nids=$(for i in 1 2 3 4 5; do idof "/tmp/p$i"; done | sort -u | grep -c . || true)
+              [ "$n202" = 1 ] && [ "$nids" = 1 ] && ok "5 parallel duplicates: one 202, four replays, one payment id" || bad "parallel duplicates: $n202 accepted, $nids ids"
+
+              c=$(pay "$a" "smoke-$ts-ghs" "$(body x 100 GHS)"); [ "$c" = 422 ] && [ "$(errof)" = UNSUPPORTED_CURRENCY ] && ok "merchant-service refuses a currency DEMO_A does not have (422)" || bad "GHS returned $c"
+              c=$(pay "$a" "smoke-$ts-mm" "$(body x 100 NGN MOBILE_MONEY)"); [ "$c" = 422 ] && [ "$(errof)" = PAYMENT_METHOD_NOT_ALLOWED ] && ok "merchant-service refuses a method DEMO_A does not have (422)" || bad "MOBILE_MONEY returned $c"
+              c=$(pay "$a" "" "$(body x)"); [ "$c" = 400 ] && [ "$(errof)" = IDEMPOTENCY_KEY_REQUIRED ] && ok "missing Idempotency-Key is 400" || bad "no key returned $c"
+              c=$(get "/v1/payments/$id" "$b"); [ "$c" = 404 ] && ok "another merchant cannot read the payment (404)" || bad "DEMO_B read DEMO_A's payment: $c"
+              c=$(get "/v1/payments/$id" ""); [ "$c" = 401 ] && ok "no token is 401" || bad "no token returned $c"
+
+              c=$(get "/v1/payments/$id/cancel" "$a" POST "smoke-$ts-cancel"); grep -q '"status":"CANCELLED"' /tmp/b && [ "$c" = 200 ] && ok "pending payment cancelled" || bad "cancel returned $c"
+              c=$(get "/v1/payments/$id/events" "$a"); [ "$c" = 200 ] && [ "$(grep -o '"new_status"' /tmp/b | grep -c .)" = 2 ] && ok "history shows PENDING then CANCELLED" || bad "events returned $c: $(cat /tmp/b)"
+              c=$(get /v1/currencies "$a"); grep -q '"code":"NGN"' /tmp/b && [ "$c" = 200 ] && ok "currency registry is served" || bad "currencies returned $c"
+
+              op=$(bearer pssp-operator "$(cat $s/pssp-operator-secret)")
+              code="SMOKEPAY_$ts"; client="merchant-$(echo "$code" | tr 'A-Z_' 'a-z-')"
+              curl -s -o /tmp/m -X POST -H "Authorization: Bearer $op" -H 'Content-Type: application/json' \
+                -d "{\"merchant_code\":\"$code\",\"legal_name\":\"Smoke Pay Ltd\",\"country_code\":\"NG\",\"currencies\":[\"NGN\"],\"payment_methods\":[\"CARD\"],\"max_amount_minor\":100000}" "$ms/internal/v1/merchants"
+              secret=$(sed -n 's/.*"client_secret":"\([^"]*\)".*/\1/p' /tmp/m)
+              curl -s -o /dev/null -X POST -H "Authorization: Bearer $op" "$ms/internal/v1/merchants/$code/activate"
+              mt=$(bearer "$client" "$secret")
+              c=$(pay "$mt" "smoke-$ts-new" "$(body new 100000)"); [ "$c" = 202 ] && ok "newly onboarded merchant can pay up to its limit" || bad "new merchant payment returned $c"
+              c=$(pay "$mt" "smoke-$ts-big" "$(body big 100001)"); [ "$(errof)" = AMOUNT_ABOVE_LIMIT ] && ok "amount above the merchant limit is 422 AMOUNT_ABOVE_LIMIT" || bad "above limit returned $c"
+              curl -s -o /dev/null -X POST -H "Authorization: Bearer $op" -H 'Content-Type: application/json' -d '{"reason":"smoke test"}' "$ms/internal/v1/merchants/$code/suspend"
+              c=$(pay "$mt" "smoke-$ts-susp" "$(body after 100)"); [ "$c" = 403 ] && [ "$(errof)" = MERCHANT_SUSPENDED ] && ok "suspended merchant is refused at once, even with a still-valid token (403)" || bad "suspended merchant payment returned $c"
+
+              printf 'id=%s\npref=%s\nkey=%s\n' "$id" "$pref" "$k" >$w/state
+          securityContext:
+            runAsUser: 100
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: check
+          image: postgres:19-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              w=/work; fail=0; cat $w/results; grep -q '^FAIL' $w/results && fail=1; . $w/state
+              ok() { echo "PASS $1"; }
+              bad() { echo "FAIL $1"; fail=1; }
+              q() { PGPASSWORD="$(cat /mnt/secrets/pg-payment-svc-password)" psql "host=$PGHOST user=payment_svc dbname=payment_db sslmode=require connect_timeout=10" -tAc "$1" 2>&1; }
+              r=$(q "SELECT count(*) FROM payment.payments WHERE merchant_reference = '$pref'"); [ "$r" = 1 ] && ok "database holds exactly one payment for the parallel duplicates" || bad "parallel duplicates stored $r payments"
+              r=$(q "SELECT string_agg(coalesce(previous_status, '-') || '>' || new_status, ',' ORDER BY event_version) FROM payment.payment_events WHERE payment_id = '$id'")
+              [ "$r" = "->PENDING,PENDING>CANCELLED" ] && ok "payment_events recorded both transitions" || bad "payment_events: $r"
+              r=$(q "SELECT count(*) FROM payment.outbox WHERE aggregate_id = '$id' AND payload->>'event_type' = 'payment.status_changed' AND payload->>'correlation_id' IS NOT NULL")
+              [ "$r" = 2 ] && ok "one outbox message per transition, with the event envelope" || bad "outbox rows: $r"
+              q "UPDATE payment.payments SET status = 'PENDING' WHERE id = '$id'" | grep -q "payment is final" && ok "a cancelled payment cannot change, even through SQL" || bad "final payment could change"
+              q "DELETE FROM payment.payment_events WHERE payment_id = '$id'" | grep -q "append-only" && ok "payment history cannot be deleted" || bad "payment_events delete was not refused"
+              r=$(q "SELECT count(*) FROM payment.payments WHERE id = '$id' AND idempotency_key_hash = sha256(convert_to('$key', 'UTF8'))")
+              [ "$r" = 1 ] && ok "the Idempotency-Key is stored only as its SHA-256 hash" || bad "key hash lookup returned $r"
+              exit $fail
+          envFrom:
+            - configMapRef:
+                name: pssp-infra
+          securityContext:
+            runAsUser: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: pssp-keyvault
+        - name: work
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

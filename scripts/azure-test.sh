@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provisions the Azure test environment, deploys merchant-service, runs the smoke checks, then destroys everything (KEEP=1 skips the destroy).
+# Provisions the Azure test environment, deploys merchant-service and payment-service, runs the smoke checks, then destroys everything (KEEP=1 skips the destroy).
 set -euo pipefail
 
 : "${AZURE_SUBSCRIPTION_ID:?set AZURE_SUBSCRIPTION_ID to the test subscription}"
@@ -64,11 +64,24 @@ out() { tf output -raw "$1"; }
 RG="$(out resource_group_name)"
 az aks get-credentials --resource-group "$RG" --name "$(out aks_name)" --admin --file "$KUBECONFIG" --overwrite-existing --only-show-errors
 
-log "building merchant-service in the registry"
-IMAGE="$(out acr_login_server)/merchant-service:$(git -C "$ROOT" rev-parse --short HEAD)-$(date +%s)"
-az acr build --registry "$(out acr_name)" --image "${IMAGE#*/}" --file "$ROOT/services/merchant-service/Dockerfile" \
-  --only-show-errors "$ROOT" >"$STATE/acr-build.log" 2>&1 &
-BUILD_PID=$!
+log "building merchant-service and payment-service in the registry"
+TAG="$(git -C "$ROOT" rev-parse --short HEAD)-$(date +%s)"
+declare -A IMAGE BUILD_PID
+for svc in merchant-service payment-service; do
+  IMAGE[$svc]="$(out acr_login_server)/$svc:$TAG"
+  retry az acr build --registry "$(out acr_name)" --image "${IMAGE[$svc]#*/}" --file "$ROOT/services/$svc/Dockerfile" \
+    --only-show-errors "$ROOT" >"$STATE/acr-build-$svc.log" 2>&1 &
+  BUILD_PID[$svc]=$!
+done
+deploy() {
+  log "deploying $1"
+  if ! wait "${BUILD_PID[$1]}"; then tail -40 "$STATE/acr-build-$1.log"; exit 1; fi
+  sed "s|__IMAGE__|${IMAGE[$1]}|" "$K8S/$1.yaml" | "$K" apply -f -
+  if ! "$K" -n pssp rollout status "deployment/$1" --timeout=10m; then
+    "$K" -n pssp logs "deployment/$1" --tail=60 || true
+    exit 1
+  fi
+}
 
 log "deploying infrastructure workloads"
 retry "$K" apply -f "$K8S/namespace.yaml"
@@ -94,25 +107,20 @@ wait_job kafka-topics 5m
 "$K" -n pssp rollout status deployment/temporal --timeout=10m
 "$K" -n pssp rollout status deployment/keycloak --timeout=15m
 
-log "deploying merchant-service"
-if ! wait "$BUILD_PID"; then tail -40 "$STATE/acr-build.log"; exit 1; fi
 "$K" -n pssp create configmap merchant-proto --from-file="$ROOT/contracts/protobuf/pssp/merchant/v1/merchant.proto" \
   --dry-run=client -o yaml | "$K" apply -f -
-sed "s|__IMAGE__|$IMAGE|" "$K8S/merchant-service.yaml" | "$K" apply -f -
-if ! "$K" -n pssp rollout status deployment/merchant-service --timeout=10m; then
-  "$K" -n pssp logs deployment/merchant-service --tail=60 || true
-  exit 1
-fi
+deploy merchant-service
+deploy payment-service
 
 log "smoke checks"
 FAILED=0
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAILED=1; }
 
-for j in postgres-check keycloak-check merchant-check; do
+for j in postgres-check keycloak-check merchant-check payment-check; do
   "$K" apply -f "$K8S/smoke/$j.yaml" >/dev/null
   name="smoke-${j%-check}"
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 90); do
     st="$("$K" -n pssp get "job/$name" -o jsonpath='{.status.succeeded}/{.status.failed}' || true)"
     [[ "$st" == 1/* || "$st" == */1 ]] && break
     sleep 5

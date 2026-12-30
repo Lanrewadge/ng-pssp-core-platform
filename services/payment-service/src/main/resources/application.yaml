@@ -45,7 +45,7 @@ pssp:
   service-auth:
     token-uri: ${KEYCLOAK_URL:http://localhost:8180}/realms/${KEYCLOAK_REALM:pssp}/protocol/openid-connect/token
     client-id: payment-service
-    client-secret: ${KEYCLOAK_CLIENT_SECRET:${keycloak-payment-service-secret:}}
+    client-secret: ${KEYCLOAK_CLIENT_SECRET:${payment-service-secret:}}
   merchant-service:
     target: ${MERCHANT_GRPC_TARGET:localhost:9091}
     deadline: ${MERCHANT_GRPC_DEADLINE:PT3S}
