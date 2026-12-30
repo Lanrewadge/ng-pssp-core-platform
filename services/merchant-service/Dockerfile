@@ -9,6 +9,8 @@ RUN mvn -B -f services/merchant-service/pom.xml -DskipTests package \
  && if [ -d /extracted/snapshot-dependencies ]; then cp -a /extracted/snapshot-dependencies/. /extracted/dependencies/; fi
 
 FROM eclipse-temurin:25.0.5.1_2-jre-noble
+# Pick up Ubuntu security fixes published after the base image was built
+RUN apt-get update && apt-get -y upgrade --no-install-recommends && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /extracted/dependencies/ ./
 COPY --from=build /extracted/spring-boot-loader/ ./
