@@ -28,6 +28,14 @@ errors:
     http_status: 422
     retryable: false
     message: The currency is not supported for this merchant or payment method.
+  PAYMENT_METHOD_NOT_ALLOWED:
+    http_status: 422
+    retryable: false
+    message: The payment method is not enabled for this merchant.
+  AMOUNT_ABOVE_LIMIT:
+    http_status: 422
+    retryable: false
+    message: The amount is above the merchant's single payment limit.
   MERCHANT_ALREADY_EXISTS:
     http_status: 409
     retryable: false

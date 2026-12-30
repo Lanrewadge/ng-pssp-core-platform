@@ -25,8 +25,8 @@ It is the first of six repositories in one payments ecosystem:
 |---|---|---|
 | 1 | Contracts, local infrastructure, Azure test environment, CI | ✅ |
 | 2 | merchant-service + Keycloak merchant clients | ✅ |
-| 3 | payment-service: idempotency, state machine, payment events | 🔜 |
-| 4 | mock-bank with behaviour profiles and signed callbacks | |
+| 3 | payment-service: idempotency, state machine, payment events | ✅ |
+| 4 | mock-bank with behaviour profiles and signed callbacks | 🔜 |
 | 5 | orchestration-service: routing policy and circuit breakers | |
 | 6 | Temporal `PaymentWorkflow`: UNKNOWN resolution and failover | |
 | 7 | Outbox relay to Kafka, consumer inbox | |
@@ -102,7 +102,7 @@ Needs Docker.
 
 ```bash
 make up              # Postgres 19, Kafka 4.4 (KRaft), Temporal, Keycloak 26.8
-docker compose up -d --build --wait merchant-service
+docker compose up -d --build --wait merchant-service payment-service
 make contracts-lint  # Spectral + buf
 make down
 ```
@@ -114,6 +114,7 @@ make down
 | Temporal UI | http://localhost:8233 |
 | Keycloak | http://localhost:8180 (realm `pssp`) |
 | merchant-service | http://localhost:8081 (REST), `localhost:9091` (gRPC `merchant.v1`) |
+| payment-service | http://localhost:8082 (the payment API; the api-gateway will front it from step 8) |
 
 Get a merchant token:
 
@@ -143,6 +144,26 @@ curl -s -X POST http://localhost:8081/internal/v1/merchants/ACME_PAY/activate -H
 | gRPC `MerchantService/GetMerchant`, `CheckPaymentEligibility` | internal services (realm role `pssp-service`, audience `pssp-internal`) |
 
 The database enforces the lifecycle (`PENDING → ACTIVE ⇄ SUSPENDED`) and keeps an append-only status history with the reason and the acting client.
+
+### Make a payment
+
+```bash
+TOKEN=$(curl -s -u merchant-demo-a:merchant-demo-a-local-only -d grant_type=client_credentials \
+  http://localhost:8180/realms/pssp/protocol/openid-connect/token | jq -r .access_token)
+
+curl -s -X POST http://localhost:8082/v1/payments -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-1001" \
+  -d '{"merchant_reference":"order-1001","amount":1500000,"currency":"NGN","payment_method":"CARD","customer":{"reference":"cust-77"}}'
+```
+
+| Endpoint | Behaviour |
+|---|---|
+| `POST /v1/payments` | `202` and the payment (`PENDING`). The same key and request again returns `200` with the original response and `Idempotent-Replayed: true`; the same key with a different request is `409 IDEMPOTENCY_CONFLICT` |
+| `GET /v1/payments/{id}`, `GET /v1/payments/{id}/events` | The payment and its append-only history; another merchant's payment is `404` |
+| `POST /v1/payments/{id}/cancel` | Allowed only before the payment is sent to a bank (`PENDING`, `ROUTED`), otherwise `409 INVALID_STATE`; cancelling twice is harmless |
+| `GET /v1/currencies` | The currency registry with minor-unit exponents |
+
+Before accepting a payment, payment-service asks merchant-service over gRPC (with its own `pssp-service` token) whether the merchant is active and allowed this currency, method and amount. The database guards the lifecycle and writes each status change's event and outbox message in the same transaction ([ADR-0013](docs/adr/0013-database-owned-payment-state.md)). Banks, routing and the workflow arrive in steps 4 to 6, so payments stay `PENDING` for now.
 
 `*-local-only` values exist only for this local stack.
 
@@ -195,7 +216,7 @@ infrastructure/local/  Postgres init and Keycloak realm for Docker Compose
 infrastructure/azure/  Terraform for the ephemeral Azure test environment
 infrastructure/k8s/    workloads and smoke checks for AKS
 scripts/               pinned tool installer, Azure test runner
-services/              merchant-service (Java 25, Spring Boot 4.2)
+services/              merchant-service, payment-service (Java 25, Spring Boot 4.2)
 ```
 
 ## Security

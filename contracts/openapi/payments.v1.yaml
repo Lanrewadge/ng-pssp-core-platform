@@ -279,8 +279,10 @@ components:
 
     PaymentStatus:
       type: string
-      description: SUCCEEDED, DECLINED, FAILED and CANCELLED are final and never change
-      enum: [PENDING, ROUTED, SUBMITTED, UNKNOWN, SUCCEEDED, DECLINED, FAILED, CANCELLED]
+      description: |
+        SUCCEEDED, DECLINED, FAILED and CANCELLED are final and never change. RECONCILIATION_REQUIRED means an UNKNOWN
+        outcome was not resolved within 24 hours and needs an operator.
+      enum: [PENDING, ROUTED, SUBMITTED, UNKNOWN, SUCCEEDED, DECLINED, FAILED, CANCELLED, RECONCILIATION_REQUIRED]
 
     CurrencyCode:
       type: string

@@ -121,5 +121,37 @@ services:
       timeout: 5s
       retries: 40
 
+  payment-service:
+    build:
+      context: .
+      dockerfile: services/payment-service/Dockerfile
+    image: pssp/payment-service:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      merchant-service:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/payment_db
+      DB_USER: payment_svc
+      DB_PASSWORD: payment-local-only
+      OIDC_ISSUER: http://localhost:8180/realms/pssp
+      OIDC_JWKS_URI: http://keycloak:8080/realms/pssp/protocol/openid-connect/certs
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_CLIENT_SECRET: payment-service-local-only
+      MERCHANT_GRPC_TARGET: merchant-service:9090
+    ports:
+      - "127.0.0.1:8082:8082"
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8082 && printf 'GET /actuator/health/readiness HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
 volumes:
   pg-data:

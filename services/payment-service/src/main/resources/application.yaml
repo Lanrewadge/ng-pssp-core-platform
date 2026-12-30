@@ -1,0 +1,51 @@
+spring:
+  application:
+    name: payment-service
+  config:
+    import: optional:configtree:${SECRETS_DIR:/mnt/secrets}/
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/payment_db}
+    username: ${DB_USER:payment_svc}
+    password: ${DB_PASSWORD:${pg-payment-svc-password:}}
+    hikari:
+      maximum-pool-size: 20
+      schema: payment
+  flyway:
+    schemas: payment
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    deserialization:
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${HTTP_PORT:8082}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+pssp:
+  security:
+    issuer: ${OIDC_ISSUER:http://localhost:8180/realms/pssp}
+    jwk-set-uri: ${OIDC_JWKS_URI:${pssp.security.issuer}/protocol/openid-connect/certs}
+  service-auth:
+    token-uri: ${KEYCLOAK_URL:http://localhost:8180}/realms/${KEYCLOAK_REALM:pssp}/protocol/openid-connect/token
+    client-id: payment-service
+    client-secret: ${KEYCLOAK_CLIENT_SECRET:${keycloak-payment-service-secret:}}
+  merchant-service:
+    target: ${MERCHANT_GRPC_TARGET:localhost:9091}
+    deadline: ${MERCHANT_GRPC_DEADLINE:PT3S}

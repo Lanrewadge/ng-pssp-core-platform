@@ -1,0 +1,5 @@
+package ng.pssp.payment.domain;
+
+public enum PaymentMethod {
+    BANK_TRANSFER, CARD, MOBILE_MONEY
+}
