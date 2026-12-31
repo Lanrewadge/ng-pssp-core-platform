@@ -33,14 +33,11 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 // End to end against real Postgres; a local HTTP server receives the bank's callbacks
-@Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class MockBankFlowIT {
 
@@ -48,9 +45,13 @@ class MockBankFlowIT {
     private static final String CALLBACK_SECRET = "bank-callback-test-only";
     private static final String ADMIN_TOKEN = "bank-admin-test-only";
 
-    @Container
+    // Started once and left to Ryuk, so the cached context never polls a stopped database
     @ServiceConnection
     static final PostgreSQLContainer PG = Images.postgres();
+
+    static {
+        PG.start();
+    }
 
     record Received(Map<String, List<String>> headers, String body) {
     }

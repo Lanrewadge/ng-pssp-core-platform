@@ -10,7 +10,7 @@ CREATE TABLE debits (
     payment_method     varchar(16)  NOT NULL CHECK (payment_method IN ('BANK_TRANSFER', 'CARD', 'MOBILE_MONEY')),
     merchant_id        uuid,
     status             varchar(16)  NOT NULL CHECK (status IN ('SUCCEEDED', 'DECLINED')),
-    decline_code       varchar(32)  CHECK ((status = 'DECLINED') = (decline_code IS NOT NULL)),
+    decline_code       varchar(32)  CONSTRAINT debits_decline_code_check CHECK ((status = 'DECLINED') = (decline_code IS NOT NULL)),
     bank_reference     varchar(40)  NOT NULL UNIQUE,
     callback_url       varchar(2000),
     processed_at       timestamptz  NOT NULL DEFAULT now()
