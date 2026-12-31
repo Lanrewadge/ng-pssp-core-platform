@@ -1,0 +1,67 @@
+spring:
+  application:
+    name: mock-bank
+  config:
+    import: optional:configtree:${SECRETS_DIR:/mnt/secrets}/
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/mockbank_db}
+    username: ${DB_USER:mockbank_svc}
+    password: ${DB_PASSWORD:${pg-mockbank-svc-password:}}
+    hikari:
+      maximum-pool-size: 20
+      schema: ${BANK_SCHEMA:bank_a}
+  flyway:
+    schemas: ${BANK_SCHEMA:bank_a}
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    deserialization:
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+  threads:
+    virtual:
+      enabled: true
+
+server:
+  port: ${HTTP_PORT:8090}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+# Secrets come from env or from files named bank-client-secret, bank-callback-secret and bank-admin-token
+bank:
+  id: ${BANK_ID:bank-a}
+  name: ${BANK_NAME:Bank A (simulated)}
+  reference-prefix: ${BANK_REFERENCE_PREFIX:BKA}
+  client-id: ${BANK_CLIENT_ID:payment-service}
+  client-secret: ${BANK_CLIENT_SECRET:${bank-client-secret:}}
+  callback-secret: ${BANK_CALLBACK_SECRET:${bank-callback-secret:}}
+  admin-token: ${BANK_ADMIN_TOKEN:${bank-admin-token:}}
+  callback:
+    allowed-hosts: ${BANK_CALLBACK_HOSTS:payment-service}
+    max-attempts: 8
+    retry-delay: PT2S
+    poll-interval: PT0.5S
+  profile:
+    success-rate: ${BANK_SUCCESS_RATE:0.95}
+    latency:
+      min-ms: ${BANK_LATENCY_MIN_MS:80}
+      median-ms: ${BANK_LATENCY_MEDIAN_MS:300}
+      max-ms: ${BANK_LATENCY_MAX_MS:2000}
+    unavailable-rate: ${BANK_UNAVAILABLE_RATE:0}
+    outage-windows: ${BANK_OUTAGE_WINDOWS:}
+    timeout-after-debit-rate: ${BANK_TIMEOUT_AFTER_DEBIT_RATE:0}
+    hang-ms: ${BANK_HANG_MS:35000}
+    callback-delay-ms: ${BANK_CALLBACK_DELAY_MS:1000}
+    duplicate-callback-rate: ${BANK_DUPLICATE_CALLBACK_RATE:0}
+    seed: ${BANK_SEED:42}

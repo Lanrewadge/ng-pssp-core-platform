@@ -1,0 +1,203 @@
+# The checker receives the banks' callbacks itself through this Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: smoke-callback
+  namespace: pssp
+spec:
+  selector:
+    job-name: smoke-mockbank
+  ports:
+    - port: 8080
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: smoke-mockbank
+  namespace: pssp
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: python:3.15.3-alpine3.25
+          command: ["python3", "-u", "-c"]
+          args:
+            - |
+              import concurrent.futures, hashlib, hmac, http.server, json, threading, time, urllib.error, urllib.request, uuid
+              results, received = [], []
+              ok = lambda m: results.append("PASS " + m)
+              bad = lambda m: results.append("FAIL " + m)
+              check = lambda cond, m, detail="": ok(m) if cond else bad(f"{m} ({detail})")
+              secret = lambda n: open(f"/mnt/secrets/{n}").read().strip()
+
+              class Receiver(http.server.BaseHTTPRequestHandler):
+                  def do_POST(self):
+                      body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+                      received.append((self.headers.get("X-Bank-Timestamp"), self.headers.get("X-Bank-Signature"), body))
+                      self.send_response(204)
+                      self.end_headers()
+                  def log_message(self, *args):
+                      pass
+              threading.Thread(target=http.server.ThreadingHTTPServer(("0.0.0.0", 8080), Receiver).serve_forever, daemon=True).start()
+
+              def sign(key, *parts):
+                  return "v1=" + hmac.new(key.encode(), "\n".join(parts).encode(), hashlib.sha256).hexdigest()
+
+              def call(base, method, path, body=None, key=None, ts=None, timeout=30, admin=None):
+                  data = None if body is None else json.dumps(body).encode()
+                  req = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": "application/json"})
+                  if key is not None:
+                      t = str(ts or int(time.time()))
+                      req.add_header("X-Bank-Client", "payment-service")
+                      req.add_header("X-Bank-Timestamp", t)
+                      req.add_header("X-Bank-Signature", sign(key, t, method, path, (data or b"").decode()))
+                  if admin:
+                      req.add_header("X-Admin-Token", admin)
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          return r.status, json.loads(r.read() or b"null")
+                  except urllib.error.HTTPError as e:
+                      return e.code, json.loads(e.read() or b"null")
+
+              state = {}
+              for bank in ("bank-a", "bank-b"):
+                  base, key, cb, adm = f"http://{bank}:8090", secret(f"{bank}-client-secret"), secret(f"{bank}-callback-secret"), secret(f"{bank}-admin-secret")
+                  check(call(base, "GET", "/v1/admin/profile")[0] == 401, f"{bank}: simulation control needs the admin token")
+                  original = call(base, "GET", "/v1/admin/profile", admin=adm)[1]
+                  def profile(**kw):
+                      p = dict(original, success_rate=1, latency={"min_ms": 0, "median_ms": 0, "max_ms": 0}, unavailable_rate=0,
+                               outage_windows=[], timeout_after_debit_rate=0, hang_ms=0, callback_delay_ms=0, duplicate_callback_rate=0)
+                      p.update(kw)
+                      return call(base, "PUT", "/v1/admin/profile", p, admin=adm)[0]
+                  new_ref = lambda: "PSSP-" + uuid.uuid4().hex[:20]
+                  debit = lambda ref, amount=150000, **extra: {"external_reference": ref, "amount_minor": amount, "currency": "NGN", "payment_method": "CARD", **extra}
+
+                  profile()
+                  ref = new_ref()
+                  st, first = call(base, "POST", "/v1/debits", debit(ref), key)
+                  check(st == 200 and first["status"] == "SUCCEEDED", f"{bank}: signed debit succeeds", f"{st} {first}")
+                  st, again = call(base, "POST", "/v1/debits", debit(ref), key)
+                  check(st == 200 and again == first, f"{bank}: same reference returns the original result, no second debit")
+                  st, enq = call(base, "GET", f"/v1/debits/{ref}", key=key)
+                  check(st == 200 and enq == first, f"{bank}: status enquiry returns the same result")
+                  st, body = call(base, "POST", "/v1/debits", debit(ref, 150001), key)
+                  check(st == 409 and body["error"]["code"] == "REFERENCE_CONFLICT", f"{bank}: same reference, different amount is 409", st)
+                  codes = [call(base, "POST", "/v1/debits", debit(new_ref()))[0], call(base, "POST", "/v1/debits", debit(new_ref()), "wrong")[0],
+                           call(base, "POST", "/v1/debits", debit(new_ref()), key, ts=int(time.time()) - 301)[0]]
+                  check(codes == [401, 401, 401], f"{bank}: unsigned, wrongly signed and stale requests are 401", codes)
+
+                  par = new_ref()
+                  with concurrent.futures.ThreadPoolExecutor(10) as ex:
+                      outs = list(ex.map(lambda _: call(base, "POST", "/v1/debits", debit(par, 4200), key), range(10)))
+                  refs = {o[1]["bank_reference"] for o in outs if o[0] == 200}
+                  check(all(o[0] == 200 for o in outs) and len(refs) == 1, f"{bank}: 10 concurrent requests, one debit", outs[:2])
+                  state[bank] = par
+
+                  profile(unavailable_rate=1)
+                  down = new_ref()
+                  st, body = call(base, "POST", "/v1/debits", debit(down), key)
+                  profile()
+                  st2, _ = call(base, "GET", f"/v1/debits/{down}", key=key)
+                  check(st == 503 and body["error"]["code"] == "BANK_UNAVAILABLE" and st2 == 404, f"{bank}: outage is 503 and enquiry confirms not processed", (st, st2))
+
+                  profile(timeout_after_debit_rate=1, hang_ms=6000)
+                  late = new_ref()
+                  try:
+                      call(base, "POST", "/v1/debits", debit(late), key, timeout=2)
+                      timed_out = False
+                  except Exception:
+                      timed_out = True
+                  profile()
+                  st, enq = call(base, "GET", f"/v1/debits/{late}", key=key)
+                  check(timed_out and st == 200 and enq["status"] == "SUCCEEDED", f"{bank}: timeout after debit is resolved by enquiry", (timed_out, st))
+
+                  profile(duplicate_callback_rate=1)
+                  cbref = new_ref()
+                  call(base, "POST", "/v1/debits", debit(cbref, callback_url="http://smoke-callback:8080/callbacks"), key)
+                  mine = []
+                  for _ in range(120):
+                      mine = [r for r in received if cbref in r[2]]
+                      if len(mine) >= 2:
+                          break
+                      time.sleep(0.5)
+                  signed = all(hmac.compare_digest(sig or "", sign(cb, ts or "", body)) for ts, sig, body in mine)
+                  ids = {json.loads(b)["notification_id"] for _, _, b in mine}
+                  check(len(mine) == 2 and signed and len(ids) == 1, f"{bank}: callback is signed and its duplicate has the same notification_id", len(mine))
+                  st, _ = call(base, "POST", "/v1/debits", debit(new_ref(), callback_url="http://attacker.example/steal"), key)
+                  check(st == 400, f"{bank}: callback hosts outside the allow-list are refused", st)
+
+                  st, summary = call(base, "GET", "/v1/admin/ledger/summary", admin=adm)
+                  ngn = [r for r in summary if r["currency"] == "NGN"]
+                  check(st == 200 and ngn and ngn[0]["succeeded_count"] >= 4, f"{bank}: ledger summary counts the debits", summary)
+                  call(base, "PUT", "/v1/admin/profile", original, admin=adm)
+
+              with open("/work/state", "w") as f:
+                  f.write("\n".join(f"{b.replace('-', '_')}={r}" for b, r in state.items()) + "\n")
+              print("\n".join(results))
+              raise SystemExit(1 if any(r.startswith("FAIL") for r in results) else 0)
+          securityContext:
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+        - name: db
+          image: postgres:19-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              for _ in $(seq 1 300); do [ -f /work/state ] && break; sleep 2; done
+              [ -f /work/state ] || { echo "FAIL api checks never finished"; exit 1; }
+              . /work/state; fail=0
+              ok() { echo "PASS $1"; }
+              bad() { echo "FAIL $1"; fail=1; }
+              q() { PGPASSWORD="$(cat /mnt/secrets/pg-mockbank-svc-password)" psql "host=$PGHOST user=mockbank_svc dbname=mockbank_db sslmode=require connect_timeout=10" -tAc "$1" 2>&1; }
+              [ "$(q "SELECT count(*) FROM bank_a.debits WHERE external_reference = '$bank_a'")" = 1 ] && ok "bank-a ledger holds one debit for the 10 concurrent requests" || bad "bank-a duplicate debits"
+              [ "$(q "SELECT count(*) FROM bank_b.debits WHERE external_reference = '$bank_b'")" = 1 ] && ok "bank-b ledger holds one debit for the 10 concurrent requests" || bad "bank-b duplicate debits"
+              [ "$(q "SELECT count(*) FROM bank_b.debits WHERE external_reference = '$bank_a'")" = 0 ] && ok "banks keep separate ledgers" || bad "bank-a debit visible in bank-b"
+              q "UPDATE bank_a.debits SET amount_minor = 1 WHERE external_reference = '$bank_a'" | grep -q "append-only" && ok "a recorded debit cannot be changed, even through SQL" || bad "ledger row was changeable"
+              exit $fail
+          envFrom:
+            - configMapRef:
+                name: pssp-infra
+          securityContext:
+            runAsUser: 70
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: work
+              mountPath: /work
+              readOnly: true
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: pssp-keyvault
+        - name: work
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

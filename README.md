@@ -26,8 +26,8 @@ It is the first of six repositories in one payments ecosystem:
 | 1 | Contracts, local infrastructure, Azure test environment, CI | ✅ |
 | 2 | merchant-service + Keycloak merchant clients | ✅ |
 | 3 | payment-service: idempotency, state machine, payment events | ✅ |
-| 4 | mock-bank with behaviour profiles and signed callbacks | 🔜 |
-| 5 | orchestration-service: routing policy and circuit breakers | |
+| 4 | mock-bank with behaviour profiles and signed callbacks | ✅ |
+| 5 | orchestration-service: routing policy and circuit breakers | 🔜 |
 | 6 | Temporal `PaymentWorkflow`: UNKNOWN resolution and failover | |
 | 7 | Outbox relay to Kafka, consumer inbox | |
 | 8 | api-gateway | |
@@ -55,6 +55,7 @@ flowchart LR
     MS --- MDB[(merchant_db)]
     OS --- ODB[(orchestration_db)]
     BA --- BDB[(mockbank_db)]
+    BB --- BDB
 ```
 
 ### Payment lifecycle
@@ -90,6 +91,7 @@ Everything services exchange is defined in [`contracts/`](contracts) before any 
 |---|---|
 | Public REST API (OpenAPI 3.1) | [`contracts/openapi/payments.v1.yaml`](contracts/openapi/payments.v1.yaml) |
 | Events (AsyncAPI 3.1 + JSON Schema 2020-12) | [`contracts/asyncapi/payments.v1.yaml`](contracts/asyncapi/payments.v1.yaml), [`contracts/event-schemas/`](contracts/event-schemas) |
+| Simulated bank API (OpenAPI 3.1) | [`contracts/openapi/mockbank.v1.yaml`](contracts/openapi/mockbank.v1.yaml) |
 | Internal gRPC | [`merchant.v1`](contracts/protobuf/pssp/merchant/v1/merchant.proto), [`routing.v1`](contracts/protobuf/pssp/routing/v1/routing.proto) |
 | Error codes | [`contracts/error-codes/errors.yaml`](contracts/error-codes/errors.yaml) |
 | Currencies and minor units | [`contracts/registry/currencies.yaml`](contracts/registry/currencies.yaml) |
@@ -102,7 +104,7 @@ Needs Docker.
 
 ```bash
 make up              # Postgres 19, Kafka 4.4 (KRaft), Temporal, Keycloak 26.8
-docker compose up -d --build --wait merchant-service payment-service
+docker compose up -d --build --wait merchant-service payment-service bank-a bank-b
 make contracts-lint  # Spectral + buf
 make down
 ```
@@ -115,6 +117,7 @@ make down
 | Keycloak | http://localhost:8180 (realm `pssp`) |
 | merchant-service | http://localhost:8081 (REST), `localhost:9091` (gRPC `merchant.v1`) |
 | payment-service | http://localhost:8082 (the payment API; the api-gateway will front it from step 8) |
+| bank-a, bank-b | http://localhost:8091, http://localhost:8092 (simulated banks) |
 
 Get a merchant token:
 
@@ -165,6 +168,29 @@ curl -s -X POST http://localhost:8082/v1/payments -H "Authorization: Bearer $TOK
 
 Before accepting a payment, payment-service asks merchant-service over gRPC (with its own `pssp-service` token) whether the merchant is active and allowed this currency, method and amount. The database guards the lifecycle and writes each status change's event and outbox message in the same transaction ([ADR-0013](docs/adr/0013-database-owned-payment-state.md)). Banks, routing and the workflow arrive in steps 4 to 6, so payments stay `PENDING` for now.
 
+### Simulated banks
+
+`bank-a` and `bank-b` run the same `mock-bank` image with their own ledger schema, secrets and behaviour profile. Bank B is slower and less reliable ([ADR-0014](docs/adr/0014-simulated-banks.md)). They hold no real money.
+
+Every call is signed with HMAC-SHA256 over the timestamp, method, path and body:
+
+```bash
+BODY='{"external_reference":"demo-ref-0001","amount_minor":150000,"currency":"NGN","payment_method":"CARD"}'
+TS=$(date +%s)
+SIG=$(printf '%s\nPOST\n/v1/debits\n%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac bank-a-client-local-only -hex | sed 's/.* //')
+curl -s -X POST http://localhost:8091/v1/debits -H "Content-Type: application/json" \
+  -H "X-Bank-Client: payment-service" -H "X-Bank-Timestamp: $TS" -H "X-Bank-Signature: v1=$SIG" -d "$BODY"
+```
+
+| Endpoint | Behaviour |
+|---|---|
+| `POST /v1/debits` | `200` with `SUCCEEDED` or `DECLINED` (`INSUFFICIENT_FUNDS`, `DO_NOT_HONOUR`). The same reference and request returns the stored result; a different request is `409 REFERENCE_CONFLICT`; an outage is `503 BANK_UNAVAILABLE` and records nothing |
+| `GET /v1/debits/{external_reference}` | Status enquiry; `404` means the bank never processed it |
+| `GET`, `PUT /v1/admin/profile` | Read or replace the behaviour profile (`X-Admin-Token`) |
+| `GET /v1/admin/ledger/summary` | Debit counts and totals per currency (`X-Admin-Token`) |
+
+A profile sets the success rate, latency (minimum, median, maximum), the share of requests that hit an outage, outage time windows, the share that time out after the money is taken, the callback delay and the share of callbacks sent twice. Outcomes are seeded by the profile seed and the reference, so tests can repeat them. When `callback_url` is given (allowed hosts only), the result is also sent as a signed callback and retried until delivered.
+
 `*-local-only` values exist only for this local stack.
 
 ## Test on Azure
@@ -191,6 +217,7 @@ flowchart LR
       KC[Keycloak]
       MS[merchant-service]
       PS[payment-service]
+      BK[bank-a, bank-b]
       J[db-init / smoke jobs]
     end
     KV -->|CSI driver, files only| AKS
@@ -205,6 +232,7 @@ What a run proves:
 - the Temporal namespace is registered
 - each demo merchant gets a token as itself (`azp`), with the `pssp-api` audience and the payment scopes; a wrong secret is rejected
 - payment-service, built in the registry, takes payments through real merchant-service and Keycloak: a replay returns the original payment, a changed request with the same key is `409`, five parallel duplicates store one payment, another merchant gets `404`, a merchant suspended after its token was issued is refused at once, and in the database the event history, one outbox message per transition, an unchangeable cancelled payment and a hashed idempotency key are confirmed
+- both simulated banks, built in the registry, keep separate append-only ledgers in Azure Postgres: signed debits succeed and replay, a changed request is `409`, unsigned, wrongly signed and stale requests are `401`, ten concurrent requests make one debit, an outage is `503` and the enquiry confirms nothing was taken, a timeout after the debit is resolved by enquiry, callbacks arrive signed and their duplicates share a `notification_id`, and callback hosts outside the allow-list are refused
 - merchant-service, built in the registry, onboards a merchant end to end: the secret is returned once, a pending or suspended merchant cannot get tokens, `/v1/merchants/me` works with the new token, gRPC eligibility follows the status (`MERCHANT_SUSPENDED` after suspension), and gRPC rejects callers without the `pssp-service` role
 
 Secrets are generated by Terraform as ephemeral values and written only to Key Vault and Postgres, never to Terraform state. A run costs well under one US dollar.
@@ -218,7 +246,7 @@ infrastructure/local/  Postgres init and Keycloak realm for Docker Compose
 infrastructure/azure/  Terraform for the ephemeral Azure test environment
 infrastructure/k8s/    workloads and smoke checks for AKS
 scripts/               pinned tool installer, Azure test runner
-services/              merchant-service, payment-service (Java 25, Spring Boot 4.2)
+services/              merchant-service, payment-service, mock-bank (Java 25, Spring Boot 4.2)
 ```
 
 ## Security

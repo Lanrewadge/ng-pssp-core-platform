@@ -153,5 +153,67 @@ services:
       timeout: 5s
       retries: 40
 
+  bank-a:
+    build:
+      context: .
+      dockerfile: services/mock-bank/Dockerfile
+    image: pssp/mock-bank:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: &bank-env
+      DB_URL: jdbc:postgresql://postgres:5432/mockbank_db
+      DB_USER: mockbank_svc
+      DB_PASSWORD: mockbank-local-only
+      BANK_ID: bank-a
+      BANK_NAME: Bank A (simulated)
+      BANK_SCHEMA: bank_a
+      BANK_REFERENCE_PREFIX: BKA
+      BANK_CLIENT_SECRET: bank-a-client-local-only
+      BANK_CALLBACK_SECRET: bank-a-callback-local-only
+      BANK_ADMIN_TOKEN: bank-a-admin-local-only
+      BANK_CALLBACK_HOSTS: payment-service
+      BANK_SUCCESS_RATE: "0.95"
+      BANK_LATENCY_MEDIAN_MS: "300"
+    ports:
+      - "127.0.0.1:8091:8090"
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck: &bank-health
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8090 && printf 'GET /actuator/health/readiness HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"UP\"' <&3"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+
+  # Slower and less reliable than bank-a, so the router has a real choice
+  bank-b:
+    image: pssp/mock-bank:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bank-a:
+        condition: service_started
+    environment:
+      <<: *bank-env
+      BANK_ID: bank-b
+      BANK_NAME: Bank B (simulated)
+      BANK_SCHEMA: bank_b
+      BANK_REFERENCE_PREFIX: BKB
+      BANK_CLIENT_SECRET: bank-b-client-local-only
+      BANK_CALLBACK_SECRET: bank-b-callback-local-only
+      BANK_ADMIN_TOKEN: bank-b-admin-local-only
+      BANK_SUCCESS_RATE: "0.85"
+      BANK_LATENCY_MEDIAN_MS: "800"
+      BANK_UNAVAILABLE_RATE: "0.05"
+      BANK_TIMEOUT_AFTER_DEBIT_RATE: "0.02"
+      BANK_DUPLICATE_CALLBACK_RATE: "0.1"
+    ports:
+      - "127.0.0.1:8092:8090"
+    read_only: true
+    tmpfs:
+      - /tmp
+    healthcheck: *bank-health
+
 volumes:
   pg-data:

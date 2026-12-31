@@ -1,6 +1,8 @@
 # Generated fresh on every apply and written only to Postgres and Key Vault (write-only), never to state.
 locals {
   keycloak_secrets = toset(["keycloak-admin", "merchant-demo-a", "merchant-demo-b", "keycloak-merchant-service", "pssp-operator", "payment-service"])
+  # Request-signing, callback-signing and simulation-control secrets of each simulated bank
+  bank_secrets = toset([for pair in setproduct(["bank-a", "bank-b"], ["client", "callback", "admin"]) : join("-", pair)])
 }
 
 ephemeral "random_password" "pg_admin" {
@@ -44,6 +46,22 @@ resource "azurerm_key_vault_secret" "keycloak" {
   name             = "${each.key}-secret"
   key_vault_id     = azurerm_key_vault.this.id
   value_wo         = ephemeral.random_password.keycloak[each.key].result
+  value_wo_version = 1
+  content_type     = "password"
+  depends_on       = [azurerm_key_vault_access_policy.deployer]
+}
+
+ephemeral "random_password" "bank" {
+  for_each = local.bank_secrets
+  length   = 40
+  special  = false
+}
+
+resource "azurerm_key_vault_secret" "bank" {
+  for_each         = local.bank_secrets
+  name             = "${each.key}-secret"
+  key_vault_id     = azurerm_key_vault.this.id
+  value_wo         = ephemeral.random_password.bank[each.key].result
   value_wo_version = 1
   content_type     = "password"
   depends_on       = [azurerm_key_vault_access_policy.deployer]

@@ -1,0 +1,187 @@
+# Two simulated banks from one image; each has its own schema, secrets and behaviour profile
+apiVersion: v1
+kind: Service
+metadata:
+  name: bank-a
+  namespace: pssp
+spec:
+  selector:
+    app: bank-a
+  ports:
+    - name: http
+      port: 8090
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bank-a
+  namespace: pssp
+spec:
+  # One replica: the callback dispatcher assumes a single instance per bank
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: bank-a
+  template:
+    metadata:
+      labels:
+        app: bank-a
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mock-bank
+          image: __IMAGE__
+          env:
+            - name: PGHOST
+              valueFrom:
+                configMapKeyRef: { name: pssp-infra, key: PGHOST }
+            - name: DB_URL
+              value: jdbc:postgresql://$(PGHOST):5432/mockbank_db?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory
+            - { name: DB_USER, value: mockbank_svc }
+            - { name: SECRETS_DIR, value: /mnt/secrets }
+            - { name: BANK_ID, value: bank-a }
+            - { name: BANK_NAME, value: "Bank A (simulated)" }
+            - { name: BANK_SCHEMA, value: bank_a }
+            - { name: BANK_REFERENCE_PREFIX, value: BKA }
+            - { name: BANK_CALLBACK_HOSTS, value: "payment-service,smoke-callback" }
+            - { name: BANK_SUCCESS_RATE, value: "0.95" }
+            - { name: BANK_LATENCY_MEDIAN_MS, value: "300" }
+          ports:
+            - containerPort: 8090
+          resources:
+            requests: { cpu: 200m, memory: 448Mi }
+            limits: { memory: 640Mi }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8090 }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8090 }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8090 }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: pssp-bank-a
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bank-b
+  namespace: pssp
+spec:
+  selector:
+    app: bank-b
+  ports:
+    - name: http
+      port: 8090
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bank-b
+  namespace: pssp
+spec:
+  # One replica: the callback dispatcher assumes a single instance per bank
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: bank-b
+  template:
+    metadata:
+      labels:
+        app: bank-b
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mock-bank
+          image: __IMAGE__
+          env:
+            - name: PGHOST
+              valueFrom:
+                configMapKeyRef: { name: pssp-infra, key: PGHOST }
+            - name: DB_URL
+              value: jdbc:postgresql://$(PGHOST):5432/mockbank_db?sslmode=verify-full&sslfactory=org.postgresql.ssl.DefaultJavaSSLFactory
+            - { name: DB_USER, value: mockbank_svc }
+            - { name: SECRETS_DIR, value: /mnt/secrets }
+            - { name: BANK_ID, value: bank-b }
+            - { name: BANK_NAME, value: "Bank B (simulated)" }
+            - { name: BANK_SCHEMA, value: bank_b }
+            - { name: BANK_REFERENCE_PREFIX, value: BKB }
+            - { name: BANK_CALLBACK_HOSTS, value: "payment-service,smoke-callback" }
+            - { name: BANK_SUCCESS_RATE, value: "0.85" }
+            - { name: BANK_LATENCY_MEDIAN_MS, value: "800" }
+            - { name: BANK_UNAVAILABLE_RATE, value: "0.05" }
+            - { name: BANK_TIMEOUT_AFTER_DEBIT_RATE, value: "0.02" }
+            - { name: BANK_DUPLICATE_CALLBACK_RATE, value: "0.1" }
+          ports:
+            - containerPort: 8090
+          resources:
+            requests: { cpu: 200m, memory: 448Mi }
+            limits: { memory: 640Mi }
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8090 }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: 8090 }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: 8090 }
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: secrets
+              mountPath: /mnt/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: pssp-bank-b
+        - name: tmp
+          emptyDir: {}

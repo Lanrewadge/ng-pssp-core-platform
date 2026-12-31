@@ -15,3 +15,4 @@
 | [0011](0011-azure-test-environment.md) | Cloud tests run on an ephemeral Azure environment |
 | [0012](0012-merchant-identity.md) | Each merchant is a Keycloak client owned by merchant-service |
 | [0013](0013-database-owned-payment-state.md) | The database guards payment state and writes events and outbox messages |
+| [0014](0014-simulated-banks.md) | Simulated banks behave like real ones, including the awkward cases |
